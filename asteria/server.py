@@ -1,0 +1,335 @@
+"""Local loopback HTTP server powering Asteria Tracker's UI and REST API."""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import threading
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from . import APP_NAME, __version__
+from .assets_service import AssetsService
+from .config import add_recent_search, get_resource_root, load_settings, update_settings
+from .demo_data import get_demo_live, get_demo_profile, get_demo_search_player
+from .discord_rpc import DiscordRPCManager
+from .henrik_client import HenrikApiError, HenrikClient
+from .icon_gen import ensure_assets_icons
+from .riot_client import RiotLocalClient
+
+
+class AsteriaBackend:
+    """Coordinates configuration, Valorant assets, read-only Riot sync, HenrikDev, Discord RPC, and demo fallback."""
+
+    def __init__(
+        self,
+        web_dir: Path | str | None = None,
+        settings_path: Path | str | None = None,
+        *,
+        start_discord_rpc: bool = False,
+        discord_presence_factory: Any = None,
+    ) -> None:
+        self.root_dir = get_resource_root()
+        self.web_dir = Path(web_dir) if web_dir else (self.root_dir / "web")
+        self.settings_path = settings_path
+        self.assets = AssetsService()
+        self.henrik = HenrikClient(self.assets)
+        self.riot = RiotLocalClient(self.assets, henrik=self.henrik)
+        ensure_assets_icons(self.web_dir / "assets")
+
+        init_settings = load_settings(self.settings_path)
+        self.discord_rpc = DiscordRPCManager(
+            enabled=bool(init_settings.get("discord_rpc_enabled", False)),
+            show_rank_score=bool(init_settings.get("discord_rpc_show_rank_score", True)),
+            live_poller=self._poll_real_live_for_rpc,
+            is_valorant_running=lambda: self.riot.is_valorant_running(),
+            presence_factory=discord_presence_factory,
+        )
+        if start_discord_rpc and init_settings.get("discord_rpc_enabled", False):
+            self.discord_rpc.start()
+
+    def _poll_real_live_for_rpc(self) -> dict[str, Any] | None:
+        """Read-only Riot Client state poll used by Discord RPC when UI is on another tab."""
+        settings = load_settings(self.settings_path)
+        return self.riot.get_live_match(settings)
+
+    def start_background_services(self) -> None:
+        """Start optional background integrations (e.g. Discord RPC if enabled in settings)."""
+        settings = load_settings(self.settings_path)
+        if settings.get("discord_rpc_enabled", False):
+            self.discord_rpc.start()
+
+    def shutdown(self) -> None:
+        """Cleanly stop background services and close Discord IPC."""
+        self.discord_rpc.stop()
+
+    def get_discord_rpc_status(self) -> dict[str, Any]:
+        return self.discord_rpc.get_status()
+
+    def set_discord_rpc(self, enabled: bool, show_rank_score: bool) -> dict[str, Any]:
+        return self.save_settings({
+            "discord_rpc_enabled": bool(enabled),
+            "discord_rpc_show_rank_score": bool(show_rank_score),
+        })
+
+    def get_bootstrap(self) -> dict[str, Any]:
+        self.assets.ensure_loaded()
+        settings = load_settings(self.settings_path)
+        return {
+            "app": {"name": APP_NAME, "version": __version__},
+            "settings": settings,
+            "diagnostics": self.riot.get_diagnostics(settings),
+            "discord_rpc": self.get_discord_rpc_status(),
+            "rank_tiers": self.assets.get_all_representative_tiers(),
+        }
+
+    def get_live(self, scenario_override: str | None = None) -> dict[str, Any]:
+        settings = load_settings(self.settings_path)
+        demo_mode = settings.get("demo_mode", "auto")
+        scenario = scenario_override or settings.get("demo_scenario", "ingame")
+        demo_tier = int(settings.get("demo_rank_tier", 26))
+        reveal_hidden = bool(settings.get("reveal_hidden_names", True))
+
+        if demo_mode == "demo":
+            return get_demo_live(scenario, demo_tier, self.assets, reveal_hidden_names=reveal_hidden)
+
+        live = self.riot.get_live_match(settings)
+        self.discord_rpc.update_from_live(live)
+        if live and (
+            live.get("state") in ("INGAME", "PREGAME")
+            or (live.get("state") == "MENUS" and scenario_override is None)
+        ):
+            return live
+
+        if demo_mode == "live_only":
+            if live:
+                return live
+            return {
+                "source": "riot_local",
+                "state": "OFFLINE",
+                "demo_scenario": "",
+                "match_id": "",
+                "queue_id": "",
+                "queue_label": "Sin conexión",
+                "server_label": "Valorant cerrado",
+                "map": self.assets.get_map("Ascent"),
+                "score": {"ally": 0, "enemy": 0, "rounds": []},
+                "ally_side": "",
+                "enemy_side": "",
+                "ally_avg_tier": self.assets.get_tier(0),
+                "enemy_avg_tier": self.assets.get_tier(0),
+                "ally_team": [],
+                "enemy_team": [],
+                "self_tier": 0,
+                "status_message": "Abre Valorant y Riot Client para detectar automáticamente tu partida en vivo.",
+            }
+
+        return get_demo_live(scenario, demo_tier, self.assets, reveal_hidden_names=reveal_hidden)
+
+    def get_profile(self, mode: str = "all", act: str = "latest") -> dict[str, Any]:
+        settings = load_settings(self.settings_path)
+        demo_mode = settings.get("demo_mode", "auto")
+        demo_tier = int(settings.get("demo_rank_tier", 26))
+
+        if demo_mode != "demo":
+            riot_profile = self.riot.get_own_profile(settings, mode=mode, act=act)
+            if riot_profile:
+                return riot_profile
+
+            riot_id = str(settings.get("player_riot_id") or "").strip()
+            api_key = str(settings.get("henrik_api_key") or "").strip()
+            if "#" in riot_id and api_key:
+                name, tag = riot_id.split("#", 1)
+                try:
+                    return self.henrik.lookup_player(
+                        name, tag, str(settings.get("region", "latam")), api_key, mode=mode, act=act
+                    )
+                except HenrikApiError:
+                    pass
+
+        return get_demo_profile(demo_tier, self.assets, mode=mode, act=act)
+
+    def search_player(
+        self,
+        name: str,
+        tag: str,
+        region: str,
+        mode: str = "all",
+        act: str = "latest",
+    ) -> dict[str, Any]:
+        settings = load_settings(self.settings_path)
+        clean_name = name.strip()
+        clean_tag = tag.strip()
+        if not clean_name or not clean_tag:
+            raise ValueError("Ingresa un Riot ID válido con formato Nombre#TAG.")
+
+        api_key = str(settings.get("henrik_api_key") or "").strip()
+        if api_key:
+            profile = self.henrik.lookup_player(clean_name, clean_tag, region, api_key, mode=mode, act=act)
+        else:
+            profile = get_demo_search_player(clean_name, clean_tag, region, self.assets, mode=mode, act=act)
+
+        add_recent_search(
+            profile["player"]["riot_id"],
+            profile["player"]["region"],
+            profile["rank"]["current_tier"],
+            self.settings_path,
+        )
+        return profile
+
+    def save_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+        updated = update_settings(patch, self.settings_path)
+        if patch and ("reveal_hidden_names" in patch or "henrik_api_key" in patch):
+            self.riot.clear_match_cache()
+        if patch and ("discord_rpc_enabled" in patch or "discord_rpc_show_rank_score" in patch):
+            self.discord_rpc.configure(
+                enabled=bool(updated.get("discord_rpc_enabled", False)),
+                show_rank_score=bool(updated.get("discord_rpc_show_rank_score", True)),
+                wait_timeout=0.35,
+            )
+        return {
+            "settings": updated,
+            "diagnostics": self.riot.get_diagnostics(updated),
+            "discord_rpc": self.get_discord_rpc_status(),
+        }
+
+    def refresh_caches(self) -> dict[str, Any]:
+        self.riot.clear_runtime_cache()
+        self.henrik.clear_cache()
+        self.assets.ensure_loaded(force_refresh=True)
+        return {"ok": True}
+
+
+class AsteriaServer:
+    """Embedded HTTP server bound strictly to 127.0.0.1."""
+
+    def __init__(self, backend: AsteriaBackend | None = None, host: str = "127.0.0.1", port: int = 0) -> None:
+        self.backend = backend or AsteriaBackend()
+        self.host = host
+        self._server = ThreadingHTTPServer((host, port), self._make_handler())
+        self.port = int(self._server.server_address[1])
+        self._thread: threading.Thread | None = None
+
+    @property
+    def base_url(self) -> str:
+        return f"http://{self.host}:{self.port}"
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True, name="AsteriaHTTP")
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self.backend.shutdown()
+
+    def _make_handler(self) -> type[BaseHTTPRequestHandler]:
+        backend = self.backend
+        web_dir = backend.web_dir.resolve()
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return  # Keep terminal output quiet and clean
+
+            def _send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
+                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _read_json_body(self) -> dict[str, Any]:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                if length <= 0:
+                    return {}
+                raw = self.rfile.read(length)
+                data = json.loads(raw.decode("utf-8"))
+                return data if isinstance(data, dict) else {}
+
+            def _serve_static(self, rel_path: str) -> None:
+                clean = rel_path.lstrip("/") or "index.html"
+                if clean == "favicon.ico":
+                    clean = "assets/asteria.ico"
+                target = (web_dir / clean).resolve()
+                if not str(target).startswith(str(web_dir)) or not target.is_file():
+                    self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+                    return
+                mime, _ = mimetypes.guess_type(str(target))
+                if target.suffix == ".js":
+                    mime = "application/javascript; charset=utf-8"
+                elif target.suffix == ".css":
+                    mime = "text/css; charset=utf-8"
+                elif target.suffix == ".html":
+                    mime = "text/html; charset=utf-8"
+                elif target.suffix == ".svg":
+                    mime = "image/svg+xml"
+                elif target.suffix == ".ico":
+                    mime = "image/x-icon"
+                data = target.read_bytes()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", mime or "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self) -> None:
+                parsed = urlparse(self.path)
+                path = parsed.path
+                qs = parse_qs(parsed.query)
+                try:
+                    if path == "/api/bootstrap":
+                        self._send_json(backend.get_bootstrap())
+                    elif path == "/api/live":
+                        scen = (qs.get("scenario") or [None])[0]
+                        self._send_json(backend.get_live(scen))
+                    elif path == "/api/profile":
+                        mode = (qs.get("mode") or ["all"])[0]
+                        act = (qs.get("act") or ["latest"])[0]
+                        self._send_json(backend.get_profile(mode=mode, act=act))
+                    elif path == "/api/search":
+                        name = (qs.get("name") or [""])[0]
+                        tag = (qs.get("tag") or [""])[0]
+                        region = (qs.get("region") or ["latam"])[0]
+                        mode = (qs.get("mode") or ["all"])[0]
+                        act = (qs.get("act") or ["latest"])[0]
+                        self._send_json(backend.search_player(name, tag, region, mode=mode, act=act))
+                    elif path == "/api/diagnostics":
+                        settings = load_settings(backend.settings_path)
+                        self._send_json(backend.riot.get_diagnostics(settings))
+                    elif path == "/api/discord-rpc":
+                        self._send_json(backend.get_discord_rpc_status())
+                    elif not path.startswith("/api/"):
+                        self._serve_static(path)
+                    else:
+                        self._send_json({"error": "Endpoint no encontrado"}, HTTPStatus.NOT_FOUND)
+                except (ValueError, HenrikApiError) as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                except Exception as exc:
+                    self._send_json({"error": f"Error interno: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+
+            def do_POST(self) -> None:
+                path = urlparse(self.path).path
+                try:
+                    body = self._read_json_body()
+                    if path == "/api/settings":
+                        self._send_json(backend.save_settings(body))
+                    elif path == "/api/test-henrik":
+                        ok, msg = backend.henrik.test_key(str(body.get("api_key") or ""))
+                        self._send_json({"ok": ok, "message": msg})
+                    elif path == "/api/refresh":
+                        self._send_json(backend.refresh_caches())
+                    else:
+                        self._send_json({"error": "Endpoint no encontrado"}, HTTPStatus.NOT_FOUND)
+                except Exception as exc:
+                    self._send_json({"error": f"Error en petición: {exc}"}, HTTPStatus.BAD_REQUEST)
+
+        return Handler

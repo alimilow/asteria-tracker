@@ -1,0 +1,3383 @@
+/**
+ * Asteria Tracker Frontend Application (Framed Dark Architecture)
+ * Views: Live Match (live), My Stats (stats), Player Search (search), Settings (settings)
+ */
+(function () {
+  "use strict";
+
+  const ASTERIA_LOGO_PATHS_SVG =
+    '<g class="logo-monogram" fill="#FFFFFF">' +
+    '<path d="M 256 71.4 L 290.1 134.4 L 157.2 379.8 L 77.7 400.7 Z"/>' +
+    '<path d="M 305.2 162.3 L 434.3 400.7 L 354.8 379.8 L 271.1 225.3 Z"/>' +
+    "</g>" +
+    '<path class="logo-star" fill="#5A89FE" d="M 256 319.1 L 277.7 358.1 L 316.7 379.8 L 277.7 401.5 L 256 440.5 L 234.3 401.5 L 195.3 379.8 L 234.3 358.1 Z"/>';
+
+  const FALLBACK_ICON_DATA =
+    "data:image/svg+xml;utf8," +
+    encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="56 56 400 400">${ASTERIA_LOGO_PATHS_SVG}</svg>`
+    );
+
+  function asteriaBrandMarkHtml(extraClass = "") {
+    const cls = extraClass ? `asteria-brand-mark ${extraClass}` : "asteria-brand-mark";
+    return `<span class="${cls}" aria-hidden="true"><svg viewBox="56 56 400 400" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">${ASTERIA_LOGO_PATHS_SVG}</svg></span>`;
+  }
+
+  const FILTER_MODE_IDS = [
+    "all",
+    "competitive",
+    "unrated",
+    "swiftplay",
+    "spikerush",
+    "deathmatch",
+    "hurm",
+    "skirmish",
+    "custom",
+    "premier",
+  ];
+
+  const VALID_SEARCH_REGIONS = new Set(["latam", "na", "br", "eu", "ap", "kr"]);
+
+  const STATE = {
+    view: "live",
+    history: ["live"],
+    historyIndex: 0,
+    lastNonSettingsView: "live",
+    appVersion: "1.0.0",
+    settings: null,
+    diagnostics: null,
+    discordRpc: { status: "disabled", enabled: false, show_rank_score: true, connected: false },
+    settingsTab: "account",
+    settingsQuery: "",
+    liveData: null,
+    liveSignature: "",
+    lastSyncAt: null,
+    profileData: null,
+    profileMode: "all",
+    profileAct: "latest",
+    profileFilterBusy: false,
+    searchQuery: "",
+    searchRegion: "latam",
+    searchMode: "all",
+    searchAct: "latest",
+    searchFilterBusy: false,
+    searchResult: null,
+    searchError: "",
+    searchLoading: false,
+    livePollInFlight: false,
+    discordPollInFlight: false,
+    pollTimer: null,
+    discordStatusTimer: null,
+    snackTimer: null,
+    isMaximized: false,
+  };
+
+  function splitRiotId(raw) {
+    const clean = String(raw || "").trim();
+    const hashIdx = clean.lastIndexOf("#");
+    if (hashIdx <= 0) return { name: "", tag: "" };
+    return {
+      name: clean.slice(0, hashIdx).trim(),
+      tag: clean.slice(hashIdx + 1).trim(),
+    };
+  }
+
+  function isSearchablePlayer(pl) {
+    if (!pl) return false;
+    const name = String(pl.name || "").trim();
+    const tag = String(pl.tag || "").trim();
+    return Boolean(name && tag && name !== "Jugador" && tag !== "Oculto");
+  }
+
+  function lang() {
+    return STATE.settings?.language === "en" ? "en" : "es";
+  }
+
+  function t(key, vars) {
+    return window.AsteriaI18n.t(key, lang(), vars);
+  }
+
+  function escHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function formatSyncClock(dateObj) {
+    if (!dateObj) return "";
+    const hh = String(dateObj.getHours()).padStart(2, "0");
+    const mm = String(dateObj.getMinutes()).padStart(2, "0");
+    const ss = String(dateObj.getSeconds()).padStart(2, "0");
+    return `${hh}:${mm}:${ss}`;
+  }
+
+  function showSnackbar(message) {
+    const el = document.getElementById("snackbar");
+    if (!el) return;
+    el.textContent = message;
+    el.classList.remove("hidden");
+    clearTimeout(STATE.snackTimer);
+    STATE.snackTimer = setTimeout(() => {
+      el.classList.add("hidden");
+    }, 3400);
+  }
+
+  async function apiGet(url) {
+    const res = await fetch(url, { cache: "no-store" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  async function apiPost(url, body) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  // ==================== FRAMELESS WINDOW CONTROLS ====================
+  function syncMaxButtonIcons() {
+    const iconMax = document.getElementById("win-icon-max");
+    const iconRestore = document.getElementById("win-icon-restore");
+    const maxBtn = document.getElementById("btn-win-max");
+    if (iconMax && iconRestore) {
+      iconMax.classList.toggle("hidden", STATE.isMaximized);
+      iconRestore.classList.toggle("hidden", !STATE.isMaximized);
+    }
+    if (maxBtn) {
+      const lbl = STATE.isMaximized ? t("win_restore") : t("win_maximize");
+      maxBtn.title = lbl;
+      maxBtn.setAttribute("aria-label", lbl);
+    }
+  }
+
+  function revealWindowControlsIfNative() {
+    const box = document.getElementById("win-controls");
+    if (!box) return;
+    const hasApi = Boolean(window.pywebview && window.pywebview.api);
+    box.classList.toggle("hidden", !hasApi);
+    if (hasApi && typeof window.pywebview.api.is_maximized === "function") {
+      Promise.resolve(window.pywebview.api.is_maximized())
+        .then((val) => {
+          STATE.isMaximized = Boolean(val);
+          syncMaxButtonIcons();
+        })
+        .catch(() => {});
+    }
+  }
+
+  async function toggleNativeMaximize() {
+    if (!window.pywebview?.api?.toggle_maximize) return;
+    try {
+      const next = await window.pywebview.api.toggle_maximize();
+      STATE.isMaximized = Boolean(next);
+      syncMaxButtonIcons();
+    } catch (_) {}
+  }
+
+  function wireWindowControls() {
+    revealWindowControlsIfNative();
+    window.addEventListener("pywebviewready", revealWindowControlsIfNative);
+
+    document.getElementById("btn-win-min")?.addEventListener("click", () => {
+      window.pywebview?.api?.minimize?.();
+    });
+    document.getElementById("btn-win-max")?.addEventListener("click", toggleNativeMaximize);
+    document.getElementById("btn-win-close")?.addEventListener("click", () => {
+      window.pywebview?.api?.close?.();
+    });
+    document.getElementById("titlebar-drag-area")?.addEventListener("dblclick", toggleNativeMaximize);
+  }
+
+  // ==================== NAVIGATION HISTORY ====================
+  function updateHistoryButtons() {
+    const backBtn = document.getElementById("btn-nav-back");
+    const fwdBtn = document.getElementById("btn-nav-forward");
+    if (backBtn) {
+      backBtn.disabled = STATE.historyIndex <= 0;
+      backBtn.title = t("win_back");
+    }
+    if (fwdBtn) {
+      fwdBtn.disabled = STATE.historyIndex >= STATE.history.length - 1;
+      fwdBtn.title = t("win_forward");
+    }
+  }
+
+  function goBack() {
+    if (STATE.historyIndex <= 0) return;
+    STATE.historyIndex -= 1;
+    navigateTo(STATE.history[STATE.historyIndex], { pushHistory: false });
+  }
+
+  function goForward() {
+    if (STATE.historyIndex >= STATE.history.length - 1) return;
+    STATE.historyIndex += 1;
+    navigateTo(STATE.history[STATE.historyIndex], { pushHistory: false });
+  }
+
+  function navigateToSettings(tabName) {
+    if (tabName) {
+      STATE.settingsTab = tabName;
+      STATE.settingsQuery = "";
+    }
+    navigateTo("settings");
+  }
+
+  function openProfileInSearch(riotId, preferredRegion) {
+    closeMatchModal();
+    closePlayerModal();
+    const cleanRegion = String(preferredRegion || "").toLowerCase();
+    if (VALID_SEARCH_REGIONS.has(cleanRegion)) {
+      STATE.searchRegion = cleanRegion;
+    }
+    const prevId = STATE.searchResult?.player?.riot_id || "";
+    if (String(riotId || "").toLowerCase() !== prevId.toLowerCase()) {
+      STATE.searchMode = "all";
+      STATE.searchAct = "latest";
+    }
+    STATE.searchQuery = riotId;
+    const vc = document.getElementById("view-container");
+    if (vc) vc.scrollTop = 0;
+    navigateTo("search");
+    runPlayerSearch(riotId);
+  }
+
+  // ==================== THEME, LOCALIZATION & SHELL CHROME ====================
+  function applyStaticLocalization() {
+    const curLang = lang();
+    document.documentElement.lang = curLang;
+
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const k = el.getAttribute("data-i18n");
+      if (k) el.textContent = t(k);
+    });
+    document.querySelectorAll("[data-i18n-title]").forEach((el) => {
+      const k = el.getAttribute("data-i18n-title");
+      if (k) {
+        const text = t(k);
+        el.title = text;
+        el.setAttribute("aria-label", text);
+      }
+    });
+
+    const langBtn = document.getElementById("btn-lang-toggle");
+    if (langBtn) {
+      langBtn.textContent = curLang.toUpperCase();
+      langBtn.title = t("tooltip_lang");
+    }
+    const refreshBtn = document.getElementById("btn-refresh");
+    if (refreshBtn) refreshBtn.title = t("tooltip_refresh");
+    const themeBtn = document.getElementById("btn-theme-toggle");
+    if (themeBtn) themeBtn.title = t("tooltip_theme");
+    const railBtn = document.getElementById("rail-player-btn");
+    if (railBtn) {
+      railBtn.title = t("nav_stats");
+      railBtn.setAttribute("aria-label", t("nav_stats"));
+    }
+
+    const minBtn = document.getElementById("btn-win-min");
+    if (minBtn) minBtn.title = t("win_minimize");
+    const closeBtn = document.getElementById("btn-win-close");
+    if (closeBtn) closeBtn.title = t("win_close");
+    syncMaxButtonIcons();
+
+    const playerEyebrow = document.getElementById("player-modal-eyebrow");
+    if (playerEyebrow) playerEyebrow.textContent = t("player_modal_eyebrow");
+    const matchEyebrow = document.getElementById("match-modal-eyebrow");
+    if (matchEyebrow) matchEyebrow.textContent = t("match_modal_eyebrow");
+    const loadingLbl = document.getElementById("loading-app-label");
+    if (loadingLbl) loadingLbl.textContent = t("loading_app");
+
+    updateHistoryButtons();
+  }
+
+  function applyCurrentTheme() {
+    const s = STATE.settings || {};
+    const scheme = s.color_scheme === "accent" ? "accent" : "monochrome";
+    const mode = s.theme_mode === "light" ? "light" : "dark";
+    const seed = s.seed_color || "#5B8CFF";
+    window.AsteriaTheme.applyMaterialYouTheme(scheme, seed, mode);
+    applyStaticLocalization();
+
+    const sun = document.getElementById("theme-icon-sun");
+    const moon = document.getElementById("theme-icon-moon");
+    if (sun && moon) {
+      if (mode === "dark") {
+        sun.classList.remove("hidden");
+        moon.classList.add("hidden");
+      } else {
+        sun.classList.add("hidden");
+        moon.classList.remove("hidden");
+      }
+    }
+  }
+
+  function updateRailAndHeader() {
+    const curLang = lang();
+    const titleMap = {
+      live: t("page_live"),
+      stats: t("page_stats"),
+      search: t("page_search"),
+      settings: t("page_settings"),
+    };
+    const titleEl = document.getElementById("page-title");
+    if (titleEl) titleEl.textContent = titleMap[STATE.view] || "Asteria Tracker";
+
+    document.querySelectorAll("#main-nav .nav-item").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.view === STATE.view);
+    });
+
+    const pill = document.getElementById("connection-pill");
+    const connText = document.getElementById("connection-text");
+    const dot = pill?.querySelector(".status-dot");
+    const railLiveDot = document.getElementById("rail-live-dot");
+    let isConnected = false;
+
+    if (pill && connText && dot) {
+      const diag = STATE.diagnostics || {};
+      const live = STATE.liveData || {};
+      dot.classList.remove("live");
+      if (live.source === "riot_local" && (live.state === "INGAME" || live.state === "PREGAME")) {
+        dot.classList.add("live");
+        isConnected = true;
+        connText.textContent = t("conn_live");
+      } else if (live.source === "riot_local" && live.state === "MENUS") {
+        dot.classList.add("live");
+        isConnected = true;
+        connText.textContent = live.lobby_state === "MATCHMAKING" ? t("conn_queue") : t("conn_lobby");
+      } else if (diag.riot_client_reachable) {
+        dot.classList.add("live");
+        isConnected = true;
+        connText.textContent = t("conn_connected", { region: (diag.region || "LATAM").toUpperCase() });
+      } else if (live.source === "demo") {
+        connText.textContent = t("conn_demo");
+      } else {
+        connText.textContent = t("conn_waiting");
+      }
+    }
+    if (railLiveDot) {
+      railLiveDot.classList.toggle("live", isConnected);
+    }
+
+    const syncEl = document.getElementById("dock-last-sync");
+    if (syncEl) {
+      syncEl.textContent = STATE.lastSyncAt
+        ? t("dock_synced_at", { time: formatSyncClock(STATE.lastSyncAt) })
+        : "";
+    }
+
+    const pName = document.getElementById("rail-player-name");
+    const pRank = document.getElementById("rail-player-rank");
+    const pIcon = document.getElementById("rail-rank-icon");
+    if (STATE.profileData && pName && pRank && pIcon) {
+      const p = STATE.profileData.player;
+      const r = STATE.profileData.rank;
+      const rName = window.AsteriaI18n.localizeRankName(r.current_tier?.name, curLang);
+      const iconUrl = r.current_tier.small_icon || r.current_tier.large_icon || FALLBACK_ICON_DATA;
+      pName.textContent = p.riot_id || p.name;
+      pRank.textContent = `${rName} · ${r.rr} RR`;
+      pIcon.src = iconUrl;
+      pIcon.onerror = () => { pIcon.src = FALLBACK_ICON_DATA; };
+    }
+
+    updateHistoryButtons();
+  }
+
+  function getDiscordRpcPillModel() {
+    const rpc = STATE.discordRpc || {};
+    const enabled = Boolean(STATE.settings?.discord_rpc_enabled ?? rpc.enabled);
+    if (!enabled || rpc.status === "disabled") {
+      return {
+        cls: "is-disabled",
+        showDot: false,
+        text: t("settings_discord_status_disabled"),
+      };
+    }
+    if (rpc.status === "waiting_valorant") {
+      return {
+        cls: "is-standby",
+        showDot: true,
+        text: t("settings_discord_status_waiting_valorant"),
+      };
+    }
+    if (rpc.status === "connected" || rpc.connected) {
+      return {
+        cls: "is-connected",
+        showDot: true,
+        text: t("settings_discord_status_connected"),
+      };
+    }
+    return {
+      cls: "is-waiting",
+      showDot: true,
+      text: t("settings_discord_status_waiting"),
+    };
+  }
+
+  function syncDiscordRpcPillDom() {
+    const pill = document.getElementById("discord-rpc-status-pill");
+    if (!pill) return;
+    const model = getDiscordRpcPillModel();
+    pill.className = `discord-rpc-pill ${model.cls}`;
+    pill.innerHTML = `${model.showDot ? '<span class="rpc-pill-dot" aria-hidden="true"></span>' : ""}<span>${escHtml(model.text)}</span>`;
+  }
+
+  async function pollDiscordRpcStatus() {
+    if (STATE.discordPollInFlight) return;
+    STATE.discordPollInFlight = true;
+    try {
+      let data = null;
+      if (window.pywebview?.api?.get_discord_rpc_status) {
+        data = await window.pywebview.api.get_discord_rpc_status();
+      } else {
+        data = await apiGet("/api/discord-rpc");
+      }
+      if (data && typeof data === "object") {
+        STATE.discordRpc = data;
+        syncDiscordRpcPillDom();
+      }
+    } catch (_) {
+      // Quietly tolerate transient status fetch hiccup
+    } finally {
+      STATE.discordPollInFlight = false;
+    }
+  }
+
+  async function syncDiscordRpcSettings(enabled, showRankScore, toastMsg) {
+    try {
+      let res = null;
+      if (window.pywebview?.api?.set_discord_rpc) {
+        res = await window.pywebview.api.set_discord_rpc(Boolean(enabled), Boolean(showRankScore));
+      } else {
+        res = await apiPost("/api/settings", {
+          discord_rpc_enabled: Boolean(enabled),
+          discord_rpc_show_rank_score: Boolean(showRankScore),
+        });
+      }
+      if (res?.settings) STATE.settings = res.settings;
+      if (res?.diagnostics) STATE.diagnostics = res.diagnostics;
+      if (res?.discord_rpc) STATE.discordRpc = res.discord_rpc;
+      syncDiscordRpcPillDom();
+      if (toastMsg) showSnackbar(toastMsg);
+      return res;
+    } catch (err) {
+      showSnackbar(err?.message || String(err));
+      return null;
+    }
+  }
+
+  async function saveSettingsPatch(patch, toastMsg) {
+    try {
+      const res = await apiPost("/api/settings", patch);
+      STATE.settings = res.settings;
+      STATE.diagnostics = res.diagnostics;
+      if (res.discord_rpc) STATE.discordRpc = res.discord_rpc;
+      applyCurrentTheme();
+      updateRailAndHeader();
+      syncDiscordRpcPillDom();
+      if (toastMsg) showSnackbar(toastMsg);
+      return res;
+    } catch (err) {
+      showSnackbar(err.message);
+      return null;
+    }
+  }
+
+  // ==================== RENDER: LIVE VIEW ====================
+  function renderLiveHeaderBar(data) {
+    const showScen = Boolean(data && data.source === "demo");
+    const curScen = data?.demo_scenario || STATE.settings?.demo_scenario || "ingame";
+    const scenBarHtml = showScen
+      ? `
+        <div id="demo-scenario-bar" class="segmented-bar" role="group" aria-label="Preview scenarios">
+          <button class="seg-btn ${curScen === "ingame" ? "active" : ""}" data-scenario="ingame" type="button">${escHtml(t("scen_ingame"))}</button>
+          <button class="seg-btn ${curScen === "deathmatch" ? "active" : ""}" data-scenario="deathmatch" type="button">${escHtml(t("scen_deathmatch"))}</button>
+          <button class="seg-btn ${curScen === "pregame" ? "active" : ""}" data-scenario="pregame" type="button">${escHtml(t("scen_pregame"))}</button>
+          <button class="seg-btn ${curScen === "menus" ? "active" : ""}" data-scenario="menus" type="button">${escHtml(t("scen_menus"))}</button>
+        </div>
+      `
+      : "";
+
+    return `
+      <div class="view-header-row">
+        <h1 class="view-bicolor-title">${escHtml(t("hero_live_prefix"))} <span class="accent-word">${escHtml(t("hero_live_accent"))}</span></h1>
+        ${scenBarHtml}
+      </div>
+    `;
+  }
+
+  function wireScenarioButtons(container) {
+    container.querySelectorAll("#demo-scenario-bar .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchDemoScenario(btn.dataset.scenario));
+    });
+  }
+
+  function renderRoundTimeline(score, modeMeta) {
+    if (modeMeta && modeMeta.has_rounds === false) return "";
+    const rounds = score?.rounds || [];
+    if (!rounds.length) return "";
+    const halftime = Number(modeMeta?.halftime_round ?? 12);
+    const maxReg = Number(modeMeta?.max_reg_rounds ?? 24);
+    const totalSlots = Math.max(maxReg, rounds.length);
+    const latestIdx = rounds.length - 1;
+    const pips = [];
+    for (let i = 0; i < totalSlots; i++) {
+      if (halftime > 0 && i === halftime) {
+        pips.push(`<span class="round-halftime" title="${escHtml(t("round_halftime", { round: halftime + 1 }))}"></span>`);
+      }
+      const r = rounds[i];
+      if (r) {
+        const label = r.winner === "ally" ? t("round_win") : t("round_loss");
+        const latestCls = i === latestIdx ? "is-latest" : "";
+        pips.push(`<span class="round-pip ${escHtml(r.winner)} ${latestCls}" title="${escHtml(t("round_tip", { round: r.round, label }))}"></span>`);
+      } else {
+        pips.push(`<span class="round-pip" title="${escHtml(t("round_pending"))}"></span>`);
+      }
+    }
+    return `<div class="round-timeline">${pips.join("")}</div>`;
+  }
+
+  function renderFormPips(form) {
+    if (!form || !form.length) {
+      return `<div class="form-strip"><span class="sub-muted">${escHtml(t("no_history"))}</span></div>`;
+    }
+    return `
+      <div class="form-strip">
+        ${form
+          .slice(0, 5)
+          .map((f) => {
+            const sign = f.rr_delta > 0 ? `+${f.rr_delta}` : `${f.rr_delta}`;
+            const lbl = f.result === "W" ? t("win_letter") : f.result === "L" ? t("loss_letter") : t("draw_letter");
+            const word = f.result === "W" ? t("win_word") : f.result === "L" ? t("loss_word") : t("draw_word");
+            const tip = t("form_tip", { result: word, sign, map: f.map || "" });
+            return `<span class="form-pip ${escHtml(f.result)}" title="${escHtml(tip)}">${escHtml(lbl)}</span>`;
+          })
+          .join("")}
+      </div>
+    `;
+  }
+
+  function formatPartySizeLabel(size) {
+    const n = Number(size || 2);
+    if (n <= 2) return t("party_duo");
+    if (n === 3) return t("party_trio");
+    return t("party_stack", { n });
+  }
+
+  function renderPartyBadge(p) {
+    if (!p || !p.party_group) return "";
+    const sizeLabel = formatPartySizeLabel(p.party_size || 2);
+    const isOwn = Boolean(p.is_own_party);
+    const isLikely = p.party_confidence === "likely";
+    const colorIdx = Number(p.party_color_idx ?? (isOwn ? 0 : 1 + ((p.party_group - 1) % 4)));
+    const text = isOwn
+      ? t("own_party_badge_size", { label: sizeLabel })
+      : t("party_badge_size", { n: p.party_group, label: sizeLabel });
+    const members = Array.isArray(p.party_members) && p.party_members.length ? p.party_members.join(", ") : "";
+    const tip = members
+      ? t(isLikely ? "party_likely_tip" : "party_with_tip", { members })
+      : text;
+    const cls = isOwn ? "own-party" : `p-${Math.max(1, Math.min(4, colorIdx || 1))}`;
+    return `<span class="badge-party ${cls} ${isLikely ? "likely" : ""}" title="${escHtml(tip)}">${escHtml(text)}</span>`;
+  }
+
+  function renderTeamCard(title, side, avgTier, teamScore, players, teamKind) {
+    const curLang = lang();
+    const I18n = window.AsteriaI18n;
+    const sideLabel = I18n.localizeSide(side, curLang);
+    const avgRankName = I18n.localizeRankName(avgTier?.name, curLang);
+    const headerKind = teamKind === "ffa" || teamKind === "lobby" ? "ally" : teamKind;
+    const partyCount = new Set(players.filter((pl) => Number(pl.party_group || 0) > 0).map((pl) => pl.party_group)).size;
+    const partiesPill =
+      partyCount > 0 && teamKind !== "ffa" && teamKind !== "lobby"
+        ? `<span class="team-side-pill">${escHtml(t(partyCount === 1 ? "team_parties_pill" : "team_parties_pill_plural", { n: partyCount }))}</span>`
+        : "";
+
+    const rowsHtml = players
+      .map((p, idx) => {
+        const isLobbyRow = Boolean(p.in_lobby);
+        const agentIcon = p.agent?.icon || FALLBACK_ICON_DATA;
+        const currIcon = p.current_tier?.small_icon || p.current_tier?.large_icon || FALLBACK_ICON_DATA;
+        const peakIcon = p.peak_tier?.small_icon || p.peak_tier?.large_icon || FALLBACK_ICON_DATA;
+        const avatarImg = isLobbyRow ? p.player_card || currIcon || FALLBACK_ICON_DATA : agentIcon;
+        const currRankName = I18n.localizeRankName(p.current_tier?.name, curLang);
+        const peakRankName = I18n.localizeRankName(p.peak_tier?.name, curLang);
+        const isMaskedHidden = Boolean(p.incognito && !p.is_self && !p.incognito_revealed);
+        const displayTag = isMaskedHidden ? t("hidden_tag") : p.tag;
+        const lockNote = !isLobbyRow && p.character_selection_state === "selected" ? t("selecting_suffix") : "";
+        const partyBadge = renderPartyBadge(p);
+        const youBadge = p.is_self ? `<span class="badge-you">${escHtml(t("you_badge"))}</span>` : "";
+        const leaderBadge = isLobbyRow && p.is_party_leader
+          ? `<span class="badge-leader">${escHtml(t("lobby_leader"))}</span>`
+          : "";
+        const hiddenBadge = p.incognito && !p.is_self && p.incognito_revealed
+          ? `<span class="badge-hidden" title="${escHtml(t("incognito_revealed_tip"))}">${escHtml(t("incognito_badge"))}</span>`
+          : "";
+        const readyBadge = isLobbyRow
+          ? `<span class="badge-ready ${p.is_ready !== false ? "ready" : ""}"><span class="badge-ready-dot"></span>${escHtml(p.is_ready !== false ? t("lobby_ready") : t("lobby_not_ready"))}</span>`
+          : "";
+        const partyBarClass = p.party_group
+          ? `party-bar-${p.is_own_party ? 0 : Math.max(1, Math.min(4, Number(p.party_color_idx || 1)))}`
+          : "";
+        const perfTop = p.kd != null ? `${Number(p.kd).toFixed(2)} K/D` : t("wr_short", { wr: p.act_winrate });
+        const perfSub = p.hs_pct != null ? `${p.hs_pct}% HS` : t("matches_count", { n: p.act_games });
+        const roleSub = isLobbyRow
+          ? (Number(p.party_size || 1) > 1 ? t("lobby_role_party", { n: p.party_size }) : t("lobby_role_solo"))
+          : `${p.agent?.name || ""}`;
+
+        const isSyncingRank = Boolean(p.rank_loading) && Number(p.current_tier?.tier || 0) === 0;
+        const currRankLabel = isSyncingRank ? t("rank_syncing") : currRankName;
+        const currRrLabel = isSyncingRank ? t("rank_retrying") : `${p.rr ?? 0} RR`;
+
+        return `
+          <div class="roster-row ${p.is_self ? "is-self" : ""} ${partyBarClass}" data-team="${escHtml(teamKind)}" data-idx="${idx}" tabindex="0" role="button">
+            <div class="player-cell">
+              <div class="agent-avatar-wrap">
+                <img src="${escHtml(avatarImg)}" alt="${escHtml(isLobbyRow ? p.name : p.agent?.name || "")}" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+              </div>
+              <div class="player-name-block">
+                <div class="player-name-line">
+                  <span class="player-name">${escHtml(p.name)}</span>
+                  <span class="player-tag">#${escHtml(displayTag)}</span>
+                  ${youBadge}
+                  ${leaderBadge}
+                  ${hiddenBadge}
+                  ${partyBadge}
+                  ${readyBadge}
+                </div>
+                <div class="player-subline">${escHtml(roleSub)} · ${escHtml(t("level_short", { lvl: p.level || "—" }))}${escHtml(lockNote)}</div>
+              </div>
+            </div>
+
+            <div class="rank-cell">
+              <img src="${escHtml(currIcon)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+              <div class="rank-text-wrap">
+                <span class="rank-name">${escHtml(currRankLabel)}</span>
+                <span class="rank-rr">${escHtml(currRrLabel)}</span>
+              </div>
+            </div>
+
+            <div class="rank-cell peak">
+              <img src="${escHtml(peakIcon)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+              <div class="rank-text-wrap">
+                <span class="rank-name">${escHtml(peakRankName)}</span>
+                <span class="sub-muted">${escHtml(t("col_peak"))}</span>
+              </div>
+            </div>
+
+            <div class="act-cell">
+              <span class="mono-strong">${escHtml(p.act_wins)}-${escHtml(p.act_losses)}</span>
+              <span class="sub-muted">${escHtml(t("wr_short", { wr: p.act_winrate }))}</span>
+            </div>
+
+            <div class="perf-cell">
+              <span class="mono-strong">${escHtml(perfTop)}</span>
+              <span class="sub-muted">${escHtml(perfSub)}</span>
+            </div>
+
+            <div>${renderFormPips(p.form)}</div>
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
+      <section class="team-card">
+        <div class="team-card-header ${escHtml(headerKind)}">
+          <div class="team-header-left">
+            <span class="team-title ${escHtml(headerKind)}">${escHtml(title)}</span>
+            ${sideLabel ? `<span class="team-side-pill">${escHtml(sideLabel)}</span>` : ""}
+            ${teamKind === "ffa" ? `<span class="team-side-pill">${escHtml(t("players_count", { count: players.length }))}</span>` : ""}
+            ${teamKind === "lobby" ? `<span class="team-side-pill">${escHtml(t("lobby_slots", { n: players.length }))}</span>` : ""}
+            ${partiesPill}
+          </div>
+          <div class="team-header-right">
+            <span class="avg-rank-pill" title="${escHtml(t("avg_rank_title"))}">
+              <img src="${escHtml(avgTier?.small_icon || avgTier?.large_icon || FALLBACK_ICON_DATA)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+              <span>${escHtml(t("avg_team", { rank: avgRankName }))}</span>
+            </span>
+            ${teamScore !== null ? `<span class="team-score-badge ${escHtml(headerKind)}">${escHtml(teamScore)}</span>` : ""}
+          </div>
+        </div>
+        <div class="roster-grid-head">
+          <span>${escHtml(t("col_player"))}</span>
+          <span>${escHtml(t("col_current_rank"))}</span>
+          <span>${escHtml(t("col_peak"))}</span>
+          <span>${escHtml(t("col_act"))}</span>
+          <span>${escHtml(t("col_performance"))}</span>
+          <span style="text-align:right">${escHtml(t("col_form"))}</span>
+        </div>
+        <div>${rowsHtml}</div>
+      </section>
+    `;
+  }
+
+  function renderLiveView() {
+    const curLang = lang();
+    const I18n = window.AsteriaI18n;
+    const container = document.getElementById("view-container");
+    container.classList.remove("is-settings-view");
+    const data = STATE.liveData;
+    if (!data) {
+      container.innerHTML = `<div class="loading-shell"><div class="m3-spinner"></div><p>${escHtml(t("loading_live"))}</p></div>`;
+      return;
+    }
+
+    const modeMeta = data.mode_meta || {
+      layout: "rounds",
+      has_sides: true,
+      has_rounds: true,
+      halftime_round: 12,
+      max_reg_rounds: 24,
+      objective_label: "",
+    };
+    const lobbyList = data.lobby_players && data.lobby_players.length ? data.lobby_players : data.ally_team || [];
+    const lobbyAvg = data.lobby_avg_tier || data.ally_avg_tier;
+    const isCustomMode = Boolean(data.is_custom || modeMeta.is_custom);
+    const queueDisp = I18n.localizeMode(data.queue_id || modeMeta.mode_id, curLang, data.queue_label, isCustomMode);
+    const liveHeaderHtml = renderLiveHeaderBar(data);
+
+    if (data.state === "MENUS" && lobbyList.length > 0) {
+      const lobbyState = String(data.lobby_state || "DEFAULT").toUpperCase();
+      const statusChipText =
+        lobbyState === "MATCHMAKING"
+          ? t("lobby_status_queue")
+          : lobbyState === "CUSTOM_GAME_SETUP"
+            ? t("lobby_status_custom")
+            : t("lobby_status_idle");
+      const titleText =
+        lobbyList.length >= 2 ? t("lobby_title_party", { n: lobbyList.length }) : t("lobby_title_solo");
+      const subText =
+        lobbyState === "MATCHMAKING"
+          ? t("lobby_subtitle_queue", { queue: queueDisp })
+          : t("lobby_subtitle_idle", { queue: queueDisp });
+      const accessText = data.party_accessibility === "CLOSED" ? t("lobby_closed") : t("lobby_open");
+      const avgLobbyName = I18n.localizeRankName(lobbyAvg?.name, curLang);
+
+      container.innerHTML = `
+        <div class="view-inner">
+          ${liveHeaderHtml}
+
+          <section class="lobby-hero-card">
+            <div class="hero-dotmatrix" aria-hidden="true"></div>
+            <div class="lobby-hero-left">
+              <div class="lobby-hero-pills">
+                <span class="m3-chip chip-tonal">
+                  <span class="status-dot live"></span>
+                  ${escHtml(statusChipText)} · ${escHtml(queueDisp)}
+                </span>
+                <span class="m3-chip chip-tonal">${escHtml(accessText)} · ${escHtml(t("lobby_slots", { n: lobbyList.length }))}</span>
+                ${data.server_label ? `<span class="m3-chip chip-tonal">${escHtml(data.server_label)}</span>` : ""}
+                ${data.source === "demo" ? `<span class="m3-chip chip-tonal">${escHtml(t("status_preview_badge"))}</span>` : ""}
+              </div>
+              <div>
+                <h2 class="lobby-hero-title">${escHtml(titleText)}</h2>
+                <div class="lobby-hero-sub">${escHtml(subText)}</div>
+              </div>
+            </div>
+            <div class="lobby-hero-right">
+              <span class="avg-rank-pill" title="${escHtml(t("avg_rank_title"))}">
+                <img src="${escHtml(lobbyAvg?.small_icon || lobbyAvg?.large_icon || FALLBACK_ICON_DATA)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+                <span>${escHtml(t("avg_lobby", { rank: avgLobbyName }))}</span>
+              </span>
+            </div>
+          </section>
+
+          <div class="live-info-strip">
+            <span>${escHtml(queueDisp)} ${data.server_label ? `· ${escHtml(data.server_label)}` : ""}</span>
+            <span>${escHtml(t("live_hint_click"))}</span>
+          </div>
+
+          ${renderTeamCard(t("lobby_players_header"), "", lobbyAvg, null, lobbyList, "lobby")}
+        </div>
+      `;
+
+      wireScenarioButtons(container);
+      container.querySelectorAll(".roster-row").forEach((row) => {
+        const openRow = () => {
+          const player = lobbyList?.[Number(row.dataset.idx)];
+          if (player) openPlayerModal(player);
+        };
+        row.addEventListener("click", openRow);
+        row.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            openRow();
+          }
+        });
+      });
+      return;
+    }
+
+    if (data.state === "MENUS" || data.state === "OFFLINE") {
+      container.innerHTML = `
+        <div class="view-inner">
+          ${liveHeaderHtml}
+
+          <section class="standby-card">
+            <div class="hero-dotmatrix" aria-hidden="true"></div>
+            <div class="standby-brand-row">
+              ${asteriaBrandMarkHtml("is-sm")}
+              <span class="m3-chip chip-tonal">
+                <span class="status-dot ${data.state === "MENUS" ? "live" : ""}"></span>
+                ${escHtml(data.state === "MENUS" ? t("standby_menus_chip") : t("standby_offline_chip"))}
+              </span>
+            </div>
+            <h2 class="standby-title">${escHtml(t("standby_title"))}</h2>
+            <p class="standby-desc">${escHtml(t("standby_desc_fallback"))}</p>
+            <div class="standby-actions">
+              <button class="m3-btn m3-btn-filled" id="btn-jump-stats" type="button">${escHtml(t("standby_btn_stats"))}</button>
+              <button class="m3-btn m3-btn-outlined" id="btn-jump-settings" type="button">${escHtml(t("standby_btn_settings"))}</button>
+            </div>
+          </section>
+        </div>
+      `;
+      wireScenarioButtons(container);
+      document.getElementById("btn-jump-stats")?.addEventListener("click", () => navigateTo("stats"));
+      document.getElementById("btn-jump-settings")?.addEventListener("click", () => navigateToSettings("tracker"));
+      return;
+    }
+
+    const mapObj = data.map || {};
+    const score = data.score || { ally: 0, enemy: 0, rounds: [] };
+    const isPregame = data.state === "PREGAME";
+    const isFfa = modeMeta.layout === "ffa" && !isPregame;
+    const isTdm = modeMeta.layout === "tdm" && !isPregame;
+    const isPractice = modeMeta.layout === "practice" && !isPregame;
+    const isSoloCustom = isCustomMode && !isPregame && !isFfa && (data.enemy_team || []).length === 0;
+    const allyScoreDisp = isPregame || isFfa || isPractice || isSoloCustom ? null : score.ally;
+    const enemyScoreDisp = isPregame || isFfa || isPractice || isSoloCustom ? null : score.enemy;
+    const objLabel = I18n.localizeObjective(modeMeta, curLang);
+
+    const heroSubtitle =
+      isFfa || isTdm || isPractice || isSoloCustom
+        ? escHtml(objLabel || queueDisp)
+        : data.ally_side
+          ? `${escHtml(t("team_starts_on"))} <strong>${escHtml(I18n.localizeSide(data.ally_side, curLang))}</strong>${objLabel ? ` · ${escHtml(objLabel)}` : ""}`
+          : escHtml(objLabel || t("loading_match"));
+
+    let heroRightHtml = "";
+    if (isPregame) {
+      heroRightHtml = `<div class="hero-pill" style="font-size:13px; padding:8px 16px;">${escHtml(t("choosing_agents"))}</div>`;
+    } else if (isPractice || isSoloCustom) {
+      heroRightHtml = `<div class="hero-pill" style="font-size:13px; padding:8px 16px;">${escHtml(queueDisp)}</div>`;
+    } else if (isFfa) {
+      const avgLobbyName = I18n.localizeRankName(lobbyAvg?.name, curLang);
+      heroRightHtml = `
+        <div class="ffa-summary-cluster">
+          <span class="ffa-count-badge">${escHtml(t("players_count", { count: lobbyList.length }))}</span>
+          <span class="hero-pill">
+            <img src="${escHtml(lobbyAvg?.small_icon || lobbyAvg?.large_icon || FALLBACK_ICON_DATA)}" alt="" style="width:17px; height:17px; object-fit:contain;" onerror="this.style.display='none'" />
+            <span>${escHtml(t("avg_lobby", { rank: avgLobbyName }))}</span>
+          </span>
+        </div>
+      `;
+    } else {
+      heroRightHtml = `
+        <div class="scoreboard-cluster">
+          <div class="score-side">
+            <span class="score-label ally">${escHtml(t("ally_team"))}</span>
+            <span class="score-num">${escHtml(score.ally)}</span>
+          </div>
+          <span class="score-sep">:</span>
+          <div class="score-side">
+            <span class="score-label enemy">${escHtml(t("enemy_team"))}</span>
+            <span class="score-num">${escHtml(score.enemy)}</span>
+          </div>
+        </div>
+        ${renderRoundTimeline(score, modeMeta)}
+      `;
+    }
+
+    let rostersHtml = "";
+    if (isFfa) {
+      rostersHtml = renderTeamCard(t("dm_lobby_title"), "", lobbyAvg, null, lobbyList, "ffa");
+    } else if (isPractice || isSoloCustom) {
+      rostersHtml = renderTeamCard(t("ally_team"), "", data.ally_avg_tier, null, data.ally_team || [], "ally");
+    } else {
+      const allyCard = renderTeamCard(
+        t("ally_team"),
+        modeMeta.has_sides ? data.ally_side : "",
+        data.ally_avg_tier,
+        allyScoreDisp,
+        data.ally_team || [],
+        "ally"
+      );
+      const enemyCard = isPregame
+        ? `
+          <section class="m3-card enemy-hidden-card">
+            <div>
+              <div style="font-family:var(--font-display); font-size:15.5px; font-weight:700; color:var(--enemy-coral);">${escHtml(t("enemy_hidden_title"))}</div>
+              <div style="font-size:13px; color:var(--text-secondary); margin-top:4px;">${escHtml(t("enemy_hidden_desc"))}</div>
+            </div>
+            <span class="m3-chip chip-tonal">${escHtml(t("waiting_start"))}</span>
+          </section>
+        `
+        : renderTeamCard(
+            t("enemy_team"),
+            modeMeta.has_sides ? data.enemy_side : "",
+            data.enemy_avg_tier,
+            enemyScoreDisp,
+            data.enemy_team || [],
+            "enemy"
+          );
+      rostersHtml = `${allyCard}${enemyCard}`;
+    }
+
+    container.innerHTML = `
+      <div class="view-inner">
+        ${liveHeaderHtml}
+
+        <section class="hero-match-banner">
+          ${mapObj.splash ? `<img class="hero-bg-img" src="${escHtml(mapObj.splash)}" alt="${escHtml(mapObj.name)}" onerror="this.style.display='none'" />` : ""}
+          <div class="hero-scrim"></div>
+          <div class="hero-dotmatrix" aria-hidden="true"></div>
+          <div class="hero-content">
+            <div class="hero-left">
+              <div class="hero-meta-pills">
+                <span class="hero-pill">
+                  <span class="status-dot live"></span>
+                  ${escHtml(isPregame ? t("status_pregame") : t("status_ingame"))} · ${escHtml(queueDisp)}
+                </span>
+                ${data.server_label ? `<span class="hero-pill">${escHtml(data.server_label)}</span>` : ""}
+                ${data.source === "demo" ? `<span class="hero-pill">${escHtml(t("status_preview_badge"))}</span>` : ""}
+              </div>
+              <div>
+                <h2 class="hero-map-title">${escHtml(mapObj.name || "Map")}</h2>
+                <div class="hero-subtitle">${heroSubtitle}</div>
+              </div>
+            </div>
+
+            <div class="hero-right">${heroRightHtml}</div>
+          </div>
+        </section>
+
+        <div class="live-info-strip">
+          <span>${escHtml(queueDisp)} ${data.server_label ? `· ${escHtml(data.server_label)}` : ""}</span>
+          <span>${escHtml(t("live_hint_click"))}</span>
+        </div>
+
+        ${rostersHtml}
+      </div>
+    `;
+
+    wireScenarioButtons(container);
+    container.querySelectorAll(".roster-row").forEach((row) => {
+      const openRow = () => {
+        const team = row.dataset.team === "enemy" ? data.enemy_team : row.dataset.team === "ffa" ? lobbyList : data.ally_team;
+        const player = team?.[Number(row.dataset.idx)];
+        if (player) openPlayerModal(player);
+      };
+      row.addEventListener("click", openRow);
+      row.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          openRow();
+        }
+      });
+    });
+  }
+
+  // ==================== RENDER: PROFILE / STATS BENTO ====================
+  function computeRrChartGeometry(points) {
+    const w = 520;
+    const h = 160;
+    const padLeft = 36;
+    const padRight = 14;
+    const padTop = 14;
+    const padBottom = 18;
+    const vals = points.map((p) => Number(p.rr || 0));
+    const rawMin = Math.min(...vals);
+    const rawMax = Math.max(...vals);
+    const minV = rawMax > 100 ? Math.max(0, Math.floor((rawMin - 15) / 10) * 10) : Math.min(0, rawMin);
+    const maxV =
+      rawMax > 100
+        ? Math.max(minV + 40, Math.ceil((rawMax + 15) / 10) * 10)
+        : Math.max(minV + 20, 100);
+    const midV = Math.round((minV + maxV) / 2);
+    const span = Math.max(20, maxV - minV);
+    const plotW = w - padLeft - padRight;
+    const plotH = h - padTop - padBottom;
+    const yFor = (v) => h - padBottom - ((v - minV) / span) * plotH;
+
+    const coords = points.map((p, i) => {
+      const x = points.length === 1 ? padLeft + plotW / 2 : padLeft + (i / (points.length - 1)) * plotW;
+      const y = yFor(Number(p.rr || 0));
+      return { x, y, p, i };
+    });
+
+    return { w, h, padLeft, padRight, padTop, padBottom, minV, midV, maxV, yFor, coords };
+  }
+
+  function renderRrTrendPanel(points, idPrefix = "main") {
+    if (!points || points.length === 0) {
+      return `<p class="sub-muted" style="margin:0;">${escHtml(t("rr_trend_empty"))}</p>`;
+    }
+
+    const geom = computeRrChartGeometry(points);
+    const { w, h, padLeft, padRight, minV, midV, maxV, yFor, coords } = geom;
+    const gradId = `rrAreaGrad-${escHtml(idPrefix)}`;
+    const yBottom = yFor(minV);
+    const yMid = yFor(midV);
+    const yTop = yFor(maxV);
+
+    const linePath = coords.map((c, i) => `${i === 0 ? "M" : "L"} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(" ");
+    const areaPath =
+      coords.length >= 2
+        ? `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${yBottom.toFixed(1)} L ${coords[0].x.toFixed(1)} ${yBottom.toFixed(1)} Z`
+        : "";
+
+    const hitColsHtml = coords
+      .map((c, i) => {
+        const leftX = i === 0 ? padLeft - 12 : (coords[i - 1].x + c.x) / 2;
+        const rightX = i === coords.length - 1 ? w - padRight + 12 : (c.x + coords[i + 1].x) / 2;
+        const colW = Math.max(10, rightX - leftX);
+        const mLabel = c.p.map && c.p.map !== "Desconocido" ? c.p.map : t("rr_unknown_map");
+        const dSign = Number(c.p.delta || 0) > 0 ? `+${c.p.delta}` : `${c.p.delta ?? 0}`;
+        return `<rect class="rr-hit-col" data-rr-idx="${i}" x="${leftX.toFixed(1)}" y="0" width="${colW.toFixed(1)}" height="${h}" tabindex="0" role="button" aria-label="${escHtml(mLabel + ": " + dSign + " RR")}" />`;
+      })
+      .join("");
+
+    const deltas = points.map((p) => Number(p.delta || 0));
+    const netDelta = deltas.reduce((a, b) => a + b, 0);
+    const netText = netDelta > 0 ? `+${netDelta} RR` : `${netDelta} RR`;
+    const netColor = netDelta > 0 ? "var(--win-green)" : netDelta < 0 ? "var(--enemy-coral)" : "inherit";
+    const winsCount = deltas.filter((d) => d > 0).length;
+    const lossesCount = deltas.filter((d) => d < 0).length;
+
+    const gains = deltas.filter((d) => d > 0);
+    const avgGain = gains.length ? `+${Math.round(gains.reduce((a, b) => a + b, 0) / gains.length)} RR` : "—";
+    const bestGainSub = gains.length ? t("rr_best_gain", { n: Math.max(...gains) }) : t("rr_no_wins");
+
+    const losses = deltas.filter((d) => d < 0);
+    const avgLoss = losses.length ? `${Math.round(losses.reduce((a, b) => a + b, 0) / losses.length)} RR` : "—";
+    const worstLossSub = losses.length ? t("rr_worst_loss", { n: Math.min(...losses) }) : t("rr_no_losses");
+
+    const lastDelta = deltas[deltas.length - 1] ?? 0;
+    let streakCount = 0;
+    if (lastDelta !== 0) {
+      const targetPositive = lastDelta > 0;
+      for (let i = deltas.length - 1; i >= 0; i--) {
+        if ((targetPositive && deltas[i] > 0) || (!targetPositive && deltas[i] < 0)) {
+          streakCount++;
+        } else {
+          break;
+        }
+      }
+    }
+    const streakVal =
+      lastDelta > 0
+        ? t("rr_streak_win", { n: streakCount })
+        : lastDelta < 0
+          ? t("rr_streak_loss", { n: streakCount })
+          : t("rr_streak_draw");
+    const streakColor = lastDelta > 0 ? "var(--win-green)" : lastDelta < 0 ? "var(--enemy-coral)" : "inherit";
+    const peakWindowRr = Math.max(...points.map((p) => Number(p.rr || 0)));
+
+    const stripStart = Math.max(0, points.length - 5);
+    const recentStripHtml = points
+      .slice(stripStart)
+      .map((p, offset) => {
+        const idx = stripStart + offset;
+        const d = Number(p.delta || 0);
+        const sign = d > 0 ? `+${d}` : `${d}`;
+        const mapShort = p.map && p.map !== "Desconocido" ? p.map : p.label || `P${idx + 1}`;
+        return `
+          <button class="rr-mini-pill" data-rr-idx="${idx}" type="button">
+            <span>${escHtml(mapShort)}</span>
+            <span class="rr-mini-delta ${d >= 0 ? "pos" : "neg"}">${escHtml(sign)}</span>
+          </button>
+        `;
+      })
+      .join("");
+
+    return `
+      <div class="rr-chart-wrap">
+        <svg class="sparkline-svg" viewBox="0 0 ${w} ${h}">
+          <defs>
+            <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="var(--accent-blue)" stop-opacity="0.28" />
+              <stop offset="100%" stop-color="var(--accent-blue)" stop-opacity="0.0" />
+            </linearGradient>
+          </defs>
+          <text class="rr-axis-label" x="2" y="${(yTop + 4).toFixed(1)}">${escHtml(maxV)}</text>
+          <text class="rr-axis-label" x="2" y="${(yMid + 4).toFixed(1)}">${escHtml(midV)}</text>
+          <text class="rr-axis-label" x="2" y="${(yBottom + 4).toFixed(1)}">${escHtml(minV)}</text>
+          <line x1="${padLeft}" y1="${yTop.toFixed(1)}" x2="${w - padRight}" y2="${yTop.toFixed(1)}" stroke="var(--border-subtle)" stroke-opacity="0.6" stroke-dasharray="3 4" />
+          <line x1="${padLeft}" y1="${yMid.toFixed(1)}" x2="${w - padRight}" y2="${yMid.toFixed(1)}" stroke="var(--border-subtle)" stroke-opacity="0.6" stroke-dasharray="3 4" />
+          <line x1="${padLeft}" y1="${yBottom.toFixed(1)}" x2="${w - padRight}" y2="${yBottom.toFixed(1)}" stroke="var(--border-subtle)" stroke-dasharray="4 4" />
+          ${areaPath ? `<path d="${areaPath}" fill="url(#${gradId})" />` : ""}
+          ${coords.length >= 2 ? `<path d="${linePath}" fill="none" stroke="var(--accent-blue)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />` : ""}
+          <line class="rr-hover-guide" x1="0" y1="${geom.padTop}" x2="0" y2="${yBottom.toFixed(1)}" />
+          ${coords
+            .map(({ x, y, p, i }) => {
+              const col = Number(p.delta || 0) >= 0 ? "var(--win-green)" : "var(--enemy-coral)";
+              return `
+                <g>
+                  <circle class="rr-dot-halo" data-rr-idx="${i}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="10" fill="${col}" />
+                  <circle class="rr-dot" data-rr-idx="${i}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.6" fill="${col}" stroke="var(--card-bg)" stroke-width="2" />
+                </g>
+              `;
+            })
+            .join("")}
+          ${hitColsHtml}
+        </svg>
+        <div class="rr-tooltip" aria-hidden="true"></div>
+      </div>
+
+      <div class="rr-summary-grid">
+        <div class="rr-stat-tile">
+          <span class="rr-stat-label">${escHtml(t("rr_net_label"))}</span>
+          <span class="rr-stat-val" style="color:${netColor}">${escHtml(netText)}</span>
+          <span class="rr-stat-sub">${escHtml(`${winsCount}${t("win_letter")} - ${lossesCount}${t("loss_letter")}`)}</span>
+        </div>
+        <div class="rr-stat-tile">
+          <span class="rr-stat-label">${escHtml(t("rr_streak_label"))}</span>
+          <span class="rr-stat-val" style="color:${streakColor}">${escHtml(streakVal)}</span>
+          <span class="rr-stat-sub">${escHtml(t("rr_peak_window", { rr: peakWindowRr }))}</span>
+        </div>
+        <div class="rr-stat-tile">
+          <span class="rr-stat-label">${escHtml(t("rr_avg_gain_label"))}</span>
+          <span class="rr-stat-val" style="color:var(--win-green)">${escHtml(avgGain)}</span>
+          <span class="rr-stat-sub">${escHtml(bestGainSub)}</span>
+        </div>
+        <div class="rr-stat-tile">
+          <span class="rr-stat-label">${escHtml(t("rr_avg_loss_label"))}</span>
+          <span class="rr-stat-val" style="color:var(--enemy-coral)">${escHtml(avgLoss)}</span>
+          <span class="rr-stat-sub">${escHtml(worstLossSub)}</span>
+        </div>
+      </div>
+
+      <div class="rr-recent-strip-wrap">
+        <div class="rr-recent-strip-head">
+          <span>${escHtml(t("rr_recent_strip_label"))}</span>
+          <span>${escHtml(t("rr_hover_hint"))}</span>
+        </div>
+        <div class="rr-recent-strip">${recentStripHtml}</div>
+      </div>
+    `;
+  }
+
+  function wireRrChartInteractions(container, points) {
+    if (!points || !points.length) return;
+    const card = container.querySelector(".rr-trend-card");
+    const wrap = card?.querySelector(".rr-chart-wrap");
+    const svg = wrap?.querySelector(".sparkline-svg");
+    const tooltip = wrap?.querySelector(".rr-tooltip");
+    const guide = svg?.querySelector(".rr-hover-guide");
+    if (!card || !wrap || !svg || !tooltip) return;
+
+    const geom = computeRrChartGeometry(points);
+    const { w, h, coords } = geom;
+    const curLang = lang();
+    const I18n = window.AsteriaI18n;
+
+    function clearHighlight() {
+      guide?.classList.remove("visible");
+      tooltip.classList.remove("visible");
+      card.querySelectorAll(".rr-dot").forEach((d) => d.setAttribute("r", "4.6"));
+      card.querySelectorAll(".rr-dot-halo.visible").forEach((d) => d.classList.remove("visible"));
+      card.querySelectorAll(".rr-mini-pill.active").forEach((b) => b.classList.remove("active"));
+    }
+
+    function activatePoint(idx) {
+      const pt = coords[idx];
+      if (!pt) return;
+
+      card.querySelectorAll(".rr-dot").forEach((d) => {
+        d.setAttribute("r", Number(d.dataset.rrIdx) === idx ? "6.8" : "4.6");
+      });
+      card.querySelectorAll(".rr-dot-halo").forEach((d) => {
+        d.classList.toggle("visible", Number(d.dataset.rrIdx) === idx);
+      });
+      card.querySelectorAll(".rr-mini-pill").forEach((b) => {
+        b.classList.toggle("active", Number(b.dataset.rrIdx) === idx);
+      });
+
+      if (guide) {
+        guide.setAttribute("x1", pt.x.toFixed(1));
+        guide.setAttribute("x2", pt.x.toFixed(1));
+        guide.classList.add("visible");
+      }
+
+      const mapName = pt.p.map && pt.p.map !== "Desconocido" ? pt.p.map : t("rr_unknown_map");
+      const scoreStr = pt.p.score ? String(pt.p.score) : "";
+      const delta = Number(pt.p.delta || 0);
+      const deltaSign = delta > 0 ? `+${delta}` : `${delta}`;
+      const deltaCol = delta >= 0 ? "var(--win-green)" : "var(--enemy-coral)";
+      const bonus = Number(pt.p.bonus || 0);
+      const bonusHtml = bonus > 0 ? `<span class="sub-muted">${escHtml(t("rr_bonus_label", { n: bonus }))}</span>` : "";
+      const rankName = pt.p.tier_name ? I18n.localizeRankName(pt.p.tier_name, curLang) : "";
+      const rankIcon = pt.p.tier_icon || "";
+      const rrText = `${pt.p.rr ?? 0} RR`;
+      const metaParts = [pt.p.agent, pt.p.started_at].filter(Boolean);
+
+      tooltip.innerHTML = `
+        <div class="rr-tip-top">
+          <span class="rr-tip-map">${escHtml(mapName)}</span>
+          ${scoreStr ? `<span class="rr-tip-score">${escHtml(scoreStr)}</span>` : ""}
+        </div>
+        <div class="rr-tip-delta" style="color:${deltaCol}">
+          <span>${escHtml(deltaSign)} RR</span>
+          ${bonusHtml}
+        </div>
+        <div class="rr-tip-rank">
+          ${rankIcon ? `<img src="${escHtml(rankIcon)}" alt="" onerror="this.style.display='none'" />` : ""}
+          <span>${escHtml(rankName ? `${rankName} · ${rrText}` : rrText)}</span>
+        </div>
+        ${metaParts.length ? `<div class="rr-tip-meta">${escHtml(metaParts.join(" · "))}</div>` : ""}
+      `;
+      tooltip.classList.add("visible");
+
+      const svgRect = svg.getBoundingClientRect();
+      const wrapRect = wrap.getBoundingClientRect();
+      if (!svgRect.width || !svgRect.height) return;
+
+      const pxX = svgRect.left - wrapRect.left + (pt.x / w) * svgRect.width;
+      const pxY = svgRect.top - wrapRect.top + (pt.y / h) * svgRect.height;
+      const tipW = tooltip.offsetWidth || 190;
+      const tipH = tooltip.offsetHeight || 90;
+      const wrapW = wrap.clientWidth || svgRect.width;
+      const wrapH = wrap.clientHeight || svgRect.height;
+
+      let left = pxX - tipW / 2;
+      left = Math.max(4, Math.min(wrapW - tipW - 4, left));
+
+      let top = pxY - tipH - 14;
+      if (top < 4) {
+        top = Math.min(wrapH - tipH - 4, pxY + 14);
+      }
+      tooltip.style.transform = `translate(${Math.round(left)}px, ${Math.round(Math.max(4, top))}px)`;
+    }
+
+    svg.querySelectorAll(".rr-hit-col").forEach((col) => {
+      const idx = Number(col.dataset.rrIdx);
+      col.addEventListener("mouseenter", () => activatePoint(idx));
+      col.addEventListener("focus", () => activatePoint(idx));
+    });
+
+    card.querySelectorAll(".rr-mini-pill").forEach((pill) => {
+      const idx = Number(pill.dataset.rrIdx);
+      pill.addEventListener("mouseenter", () => activatePoint(idx));
+      pill.addEventListener("focus", () => activatePoint(idx));
+      pill.addEventListener("click", () => activatePoint(idx));
+    });
+
+    wrap.addEventListener("mouseleave", clearHighlight);
+    card.querySelector(".rr-recent-strip")?.addEventListener("mouseleave", clearHighlight);
+  }
+
+  function renderProfileMarkup(profile, idPrefix = "main") {
+    const curLang = lang();
+    const I18n = window.AsteriaI18n;
+    const p = profile.player;
+    const r = profile.rank;
+    const kpis = profile.kpis;
+    const filters = profile.filters || {
+      mode: "all",
+      mode_label: I18n.localizeMode("all", curLang),
+      act: "all",
+      act_label: t("all_acts"),
+    };
+    const acts = profile.acts || [];
+    const isBusy = idPrefix === "search" ? STATE.searchFilterBusy : STATE.profileFilterBusy;
+    const hits = kpis.hit_distribution || { head: 0, body: 0, leg: 0 };
+    const rrFillPct = r.current_tier?.tier === 27 ? 100 : Math.min(100, Math.max(4, Number(r.rr || 0)));
+    const lastDelta = Number(r.last_rr_change || 0);
+    const lastDeltaSign = lastDelta > 0 ? `+${lastDelta}` : `${lastDelta}`;
+    const lastDeltaLabel = lastDelta !== 0 ? t("last_rr_change", { sign: lastDeltaSign }) : "";
+
+    const modeLabel = I18n.localizeMode(filters.mode, curLang, filters.mode_label);
+    const actLabel = I18n.localizeSeasonLabel(filters.act_label || r.selected_act_label, curLang);
+    const currRankName = I18n.localizeRankName(r.current_tier?.name, curLang);
+    const peakRankName = I18n.localizeRankName(r.peak_tier?.name, curLang);
+    const peakSeason = I18n.localizeSeasonLabel(r.peak_season, curLang);
+
+    const modeChipsHtml = FILTER_MODE_IDS.map(
+      (modeId) => `
+        <button
+          class="pill-choice mode-filter-btn ${filters.mode === modeId ? "active" : ""}"
+          data-filter-prefix="${escHtml(idPrefix)}"
+          data-mode="${escHtml(modeId)}"
+          type="button"
+        >${escHtml(I18n.localizeMode(modeId, curLang))}</button>
+      `
+    ).join("");
+
+    const totalAllActsWins = acts.reduce((acc, a) => acc + Number(a.wins || 0), 0);
+    const totalAllActsGames = acts.reduce((acc, a) => acc + Number(a.games || 0), 0);
+    const totalAllActsLosses = Math.max(0, totalAllActsGames - totalAllActsWins);
+    const totalAllActsWr = totalAllActsGames > 0 ? ((totalAllActsWins / totalAllActsGames) * 100).toFixed(1) : "0";
+    const winChar = t("win_letter");
+    const lossChar = t("loss_letter");
+    const allActsText =
+      totalAllActsGames > 0
+        ? `${t("all_acts")} · ${totalAllActsWins}${winChar}-${totalAllActsLosses}${lossChar} (${totalAllActsWr}%)`
+        : t("all_acts");
+
+    const actOptionsHtml = [
+      `<option value="all" ${filters.act === "all" ? "selected" : ""}>${escHtml(allActsText)}</option>`,
+      ...acts.map(
+        (a) =>
+          `<option value="${escHtml(a.id)}" ${String(filters.act).toLowerCase() === String(a.id).toLowerCase() ? "selected" : ""}>${escHtml(I18n.localizeSeasonLabel(a.label, curLang))} · ${escHtml(a.wins)}${winChar}-${escHtml(a.losses)}${lossChar} (${escHtml(a.winrate)}%)</option>`
+      ),
+    ].join("");
+
+    const selectedActTier = r.selected_act_tier || r.current_tier;
+    const selectedActIcon = selectedActTier?.small_icon || selectedActTier?.large_icon || "";
+
+    const winrateSub =
+      filters.mode === "all" || filters.mode === "competitive"
+        ? r.act_games > 0
+          ? `${r.act_wins}${winChar} - ${r.act_losses}${lossChar}`
+          : t("recent_matches_sub")
+        : t("matches_count", { n: kpis.matches_analyzed || 0 });
+
+    const emptyMatchesMsg =
+      (kpis.total_matches_unfiltered_by_act || 0) > 0 && filters.act !== "all"
+        ? t("empty_matches_act", { mode: modeLabel, act: actLabel })
+        : t("empty_matches_mode", { mode: modeLabel });
+
+    const agentsHtml = (profile.top_agents || [])
+      .map(
+        (a) => `
+          <div class="agent-stat-tile">
+            <img src="${escHtml(a.icon || FALLBACK_ICON_DATA)}" alt="${escHtml(a.name)}" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+            <div style="flex:1; min-width:0;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                <strong style="font-size:13.5px;">${escHtml(a.name)}</strong>
+                <span class="mono-strong" style="color:${a.winrate >= 50 ? "var(--win-green)" : "var(--enemy-coral)"}">${escHtml(t("wr_short", { wr: a.winrate }))}</span>
+              </div>
+              <div class="sub-muted">${escHtml(I18n.localizeRole(a.role, curLang))} · ${escHtml(t("matches_count", { n: a.matches }))}</div>
+              <div class="sub-muted tabular-nums" style="margin-top:2px;">${Number(a.kd).toFixed(2)} K/D · ${escHtml(a.acs)} ACS · ${escHtml(a.hs_pct)}% HS</div>
+            </div>
+          </div>
+        `
+      )
+      .join("");
+
+    const mapsHtml = (profile.best_maps || [])
+      .map(
+        (m) => `
+          <div class="map-stat-card">
+            ${m.splash ? `<img src="${escHtml(m.splash)}" alt="${escHtml(m.name)}" onerror="this.style.display='none'" />` : ""}
+            <div class="map-stat-overlay">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <strong style="font-family:var(--font-display); font-size:15.5px;">${escHtml(m.name)}</strong>
+                <span class="m3-chip" style="height:22px; padding:0 8px; font-size:11px; background:rgba(11,11,15,0.72); border:1px solid rgba(255,255,255,0.12); color:#fff;">${escHtml(t("wr_short", { wr: m.winrate }))}</span>
+              </div>
+              <div class="tabular-nums" style="font-size:12px; color:rgba(255,255,255,0.82);">
+                ${escHtml(m.wins)}${winChar} - ${escHtml(Math.max(0, m.matches - m.wins))}${lossChar} · ${Number(m.kd).toFixed(2)} K/D
+              </div>
+            </div>
+          </div>
+        `
+      )
+      .join("");
+
+    const matchesHtml = (profile.matches || [])
+      .map((m, idx) => {
+        const cls = m.result === "W" ? "win" : m.result === "L" ? "loss" : "";
+        const resTxt = m.result === "W" ? t("win_word") : m.result === "L" ? t("loss_word") : t("draw_word");
+        const qLabel = I18n.localizeMode(m.mode_id, curLang, m.queue, Boolean(m.is_custom));
+        const rrBadge =
+          m.rr_change !== null && m.rr_change !== undefined
+            ? `<span class="rr-delta ${m.rr_change >= 0 ? "pos" : "neg"}">${m.rr_change > 0 ? `+${m.rr_change}` : m.rr_change} RR</span>`
+            : `<span class="sub-muted">${escHtml(qLabel)}</span>`;
+        const subMeta = [m.agent?.name, qLabel, m.duration_label, m.started_at].filter(Boolean).join(" · ");
+
+        return `
+          <div class="match-row-card ${cls}">
+            <div class="match-row-main" data-match-idx="${idx}" tabindex="0" role="button">
+              <div class="player-cell">
+                <div class="agent-avatar-wrap" style="width:38px; height:38px;">
+                  <img src="${escHtml(m.agent?.icon || FALLBACK_ICON_DATA)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+                </div>
+                <div style="min-width:0;">
+                  <div style="display:flex; align-items:center; gap:7px;">
+                    <strong style="font-size:14px;">${escHtml(m.map?.name || "Map")}</strong>
+                    ${m.placement ? `<span class="mvp-chip">${escHtml(m.placement)}</span>` : ""}
+                  </div>
+                  <div class="sub-muted" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escHtml(subMeta)}</div>
+                </div>
+              </div>
+
+              <div>
+                <div class="mono-strong" style="color:${m.result === "W" ? "var(--win-green)" : m.result === "L" ? "var(--enemy-coral)" : "inherit"}">${escHtml(resTxt)}</div>
+                <div class="mono-strong">${escHtml(m.score_ally)} - ${escHtml(m.score_enemy)}</div>
+              </div>
+
+              <div>
+                <div class="mono-strong">${escHtml(m.kills)} / ${escHtml(m.deaths)} / ${escHtml(m.assists)}</div>
+                <div class="sub-muted tabular-nums">${Number(m.kd).toFixed(2)} K/D</div>
+              </div>
+
+              <div>
+                <div class="mono-strong">${escHtml(m.acs)} ACS</div>
+                <div class="sub-muted tabular-nums">${escHtml(m.adr)} ADR</div>
+              </div>
+
+              <div>
+                <div class="mono-strong">${escHtml(m.hs_pct)}% HS</div>
+                <div class="sub-muted">${escHtml(t("precision_label"))}</div>
+              </div>
+
+              <div style="display:flex; justify-content:flex-end;">${rrBadge}</div>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
+      <section class="m3-card profile-filter-bar" aria-label="Profile filters">
+        <div class="filter-group">
+          <span class="filter-label">${escHtml(t("filter_mode"))}</span>
+          ${modeChipsHtml}
+        </div>
+        <div class="filter-group">
+          <label class="filter-label" for="act-select-${escHtml(idPrefix)}">${escHtml(t("filter_act"))}</label>
+          <select id="act-select-${escHtml(idPrefix)}" class="m3-select filter-select-act" data-filter-prefix="${escHtml(idPrefix)}">
+            ${actOptionsHtml}
+          </select>
+          ${isBusy ? `<span class="filter-busy-pill">${escHtml(t("filter_updating"))}</span>` : ""}
+        </div>
+      </section>
+
+      <section class="bento-top">
+        <div class="m3-card profile-hero-card">
+          <div class="profile-identity-row">
+            <div>
+              <h2 class="profile-name-main">${escHtml(p.name)} <span class="profile-tag-inline">#${escHtml(p.tag)}</span></h2>
+              <div class="sub-muted" style="margin-top:3px;">${escHtml(lastDeltaLabel || t("act_current_sub", { w: r.act_wins, l: r.act_losses }))}</div>
+            </div>
+            <span class="m3-chip chip-tonal">${escHtml(p.region || "LATAM")} · ${escHtml(t("level_label", { lvl: p.level || "—" }))}</span>
+          </div>
+
+          <div class="rank-showcase">
+            <img class="rank-showcase-icon" src="${escHtml(r.current_tier?.large_icon || FALLBACK_ICON_DATA)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+            <div class="rank-showcase-info">
+              <div class="sub-muted" style="text-transform:uppercase; letter-spacing:0.06em; font-weight:700; font-size:10.5px;">${escHtml(t("current_rank_label"))}</div>
+              <div class="rank-showcase-title">${escHtml(currRankName)}</div>
+              <div class="rr-bar-track"><div class="rr-bar-fill" style="width:${rrFillPct}%"></div></div>
+              <div style="display:flex; justify-content:space-between; font-size:12px;">
+                <span class="mono-strong">${escHtml(r.rr)} RR</span>
+                <span class="sub-muted">${escHtml(r.current_tier?.tier === 27 ? t("top_leaderboard") : t("goal_100_rr"))}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="peak-act-row">
+            <div class="mini-stat-box">
+              <img src="${escHtml(r.peak_tier?.small_icon || r.peak_tier?.large_icon || FALLBACK_ICON_DATA)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+              <div style="min-width:0;">
+                <div class="sub-muted">${escHtml(t("peak_rank"))}</div>
+                <div style="font-weight:700; font-size:13.5px;">${escHtml(peakRankName)}</div>
+                ${peakSeason ? `<div class="sub-muted">${escHtml(peakSeason)}</div>` : ""}
+              </div>
+            </div>
+            <div class="mini-stat-box">
+              ${selectedActIcon ? `<img src="${escHtml(selectedActIcon)}" alt="" onerror="this.style.display='none'" />` : ""}
+              <div style="min-width:0;">
+                <div class="sub-muted">${escHtml(t("record_label", { act: actLabel }))}</div>
+                <div class="mono-strong" style="font-size:14.5px;">${escHtml(r.act_wins)}${winChar} - ${escHtml(r.act_losses)}${lossChar}</div>
+                <div class="sub-muted">${escHtml(t("record_sub", { wr: r.act_winrate, games: r.act_games }))}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="m3-card kpi-card">
+          <div class="section-header-row">
+            <h3 class="section-title">${escHtml(t("perf_title", { n: kpis.matches_analyzed || 0, mode: modeLabel }))}</h3>
+            <span class="m3-chip chip-tonal tabular-nums">${escHtml(t("adr_avg_chip", { adr: kpis.adr || 0 }))}</span>
+          </div>
+
+          <div class="kpi-grid">
+            <div class="kpi-tile">
+              <span class="kpi-label">${escHtml(t("kpi_winrate"))}</span>
+              <span class="kpi-val" style="color:var(--win-green)">${escHtml(kpis.winrate)}%</span>
+              <span class="kpi-sub">${escHtml(winrateSub)}</span>
+            </div>
+            <div class="kpi-tile">
+              <span class="kpi-label">${escHtml(t("kpi_kd"))}</span>
+              <span class="kpi-val">${Number(kpis.kd || 0).toFixed(2)}</span>
+              <span class="kpi-sub">${escHtml(t("kpi_kd_sub"))}</span>
+            </div>
+            <div class="kpi-tile">
+              <span class="kpi-label">${escHtml(t("kpi_acs"))}</span>
+              <span class="kpi-val">${escHtml(kpis.acs)}</span>
+              <span class="kpi-sub">${escHtml(t("kpi_acs_sub"))}</span>
+            </div>
+            <div class="kpi-tile">
+              <span class="kpi-label">${escHtml(t("kpi_hs"))}</span>
+              <span class="kpi-val" style="color:var(--accent-blue)">${escHtml(kpis.hs_pct)}%</span>
+              <span class="kpi-sub">${escHtml(t("kpi_hs_sub"))}</span>
+            </div>
+          </div>
+
+          <div class="hit-dist-wrap">
+            <div style="display:flex; justify-content:space-between; font-size:12.5px; font-weight:600;">
+              <span>${escHtml(t("hit_dist_title"))}</span>
+              <span class="sub-muted">${escHtml(t("hit_dist_sub"))}</span>
+            </div>
+            <div class="hit-bar">
+              <div class="hit-seg-head" style="width:${hits.head || 0}%"></div>
+              <div class="hit-seg-body" style="width:${hits.body || 0}%"></div>
+              <div class="hit-seg-leg" style="width:${hits.leg || 0}%"></div>
+            </div>
+            <div class="hit-legend">
+              <span><i class="legend-dot" style="background:var(--accent-blue)"></i>${escHtml(t("hit_head"))} ${escHtml(hits.head)}%</span>
+              <span><i class="legend-dot" style="background:var(--text-secondary)"></i>${escHtml(t("hit_body"))} ${escHtml(hits.body)}%</span>
+              <span><i class="legend-dot" style="background:var(--text-muted)"></i>${escHtml(t("hit_leg"))} ${escHtml(hits.leg)}%</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="bento-mid">
+        <div class="m3-card analytics-card rr-trend-card">
+          <div class="section-header-row">
+            <h3 class="section-title">${escHtml(t("rr_trend_title"))}</h3>
+            <span class="sub-muted">${escHtml(t("rr_trend_sub", { n: (profile.rr_trend || []).length }))}</span>
+          </div>
+          ${renderRrTrendPanel(profile.rr_trend || [], idPrefix)}
+        </div>
+
+        <div class="m3-card analytics-card">
+          <div class="section-header-row">
+            <h3 class="section-title">${escHtml(t("top_agents_title"))}</h3>
+            <span class="sub-muted">${escHtml(t("top_agents_sub"))}</span>
+          </div>
+          <div class="agents-list">${agentsHtml || `<p class="sub-muted">${escHtml(t("no_agents"))}</p>`}</div>
+        </div>
+      </section>
+
+      <section class="m3-card analytics-card">
+        <div class="section-header-row">
+          <h3 class="section-title">${escHtml(t("best_maps_title"))}</h3>
+        </div>
+        <div class="maps-grid">${mapsHtml || `<p class="sub-muted">${escHtml(t("no_maps"))}</p>`}</div>
+      </section>
+
+      <section class="m3-card analytics-card">
+        <div class="section-header-row">
+          <div>
+            <h3 class="section-title">${escHtml(t("match_history_title"))}</h3>
+            <div class="sub-muted" style="margin-top:2px;">${escHtml(t("match_history_sub"))}</div>
+          </div>
+          <span class="m3-chip chip-tonal">${escHtml(t("match_summary_badge", { n: kpis.matches_analyzed || 0, mode: modeLabel, act: actLabel }))}</span>
+        </div>
+        <div class="matches-list">${matchesHtml || `<p class="sub-muted" style="margin:0; line-height:1.5;">${escHtml(emptyMatchesMsg)}</p>`}</div>
+      </section>
+    `;
+  }
+
+  function wireMatchOpeners(container, profile) {
+    const matches = profile?.matches || [];
+    const profileRegion = profile?.player?.region || "";
+    container.querySelectorAll(".match-row-main").forEach((el) => {
+      const openHandler = () => {
+        const m = matches[Number(el.dataset.matchIdx)];
+        if (m) openMatchModal(m, profileRegion);
+      };
+      el.addEventListener("click", openHandler);
+      el.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          openHandler();
+        }
+      });
+    });
+  }
+
+  async function reloadProfileFilters() {
+    STATE.profileFilterBusy = true;
+    if (STATE.view === "stats") renderStatsView();
+    try {
+      STATE.profileData = await apiGet(
+        `/api/profile?mode=${encodeURIComponent(STATE.profileMode)}&act=${encodeURIComponent(STATE.profileAct)}`
+      );
+    } catch (err) {
+      showSnackbar(err.message);
+    } finally {
+      STATE.profileFilterBusy = false;
+      if (STATE.view === "stats") renderStatsView();
+    }
+  }
+
+  async function reloadSearchFilters() {
+    const { name, tag } = splitRiotId(STATE.searchQuery);
+    if (!name || !tag) return;
+    STATE.searchFilterBusy = true;
+    if (STATE.view === "search") renderSearchView();
+    try {
+      STATE.searchResult = await apiGet(
+        `/api/search?name=${encodeURIComponent(name)}&tag=${encodeURIComponent(tag)}&region=${encodeURIComponent(STATE.searchRegion)}&mode=${encodeURIComponent(STATE.searchMode)}&act=${encodeURIComponent(STATE.searchAct)}`
+      );
+      STATE.searchError = "";
+    } catch (err) {
+      showSnackbar(err.message);
+    } finally {
+      STATE.searchFilterBusy = false;
+      if (STATE.view === "search") renderSearchView();
+    }
+  }
+
+  function wireProfileFilterControls(container, idPrefix) {
+    container.querySelectorAll(`.mode-filter-btn[data-filter-prefix="${idPrefix}"]`).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextMode = btn.dataset.mode || "all";
+        if (idPrefix === "search") {
+          if (STATE.searchMode === nextMode) return;
+          STATE.searchMode = nextMode;
+          reloadSearchFilters();
+        } else {
+          if (STATE.profileMode === nextMode) return;
+          STATE.profileMode = nextMode;
+          reloadProfileFilters();
+        }
+      });
+    });
+
+    const actSelect = container.querySelector(`.filter-select-act[data-filter-prefix="${idPrefix}"]`);
+    actSelect?.addEventListener("change", (e) => {
+      const nextAct = e.target.value || "latest";
+      if (idPrefix === "search") {
+        STATE.searchAct = nextAct;
+        reloadSearchFilters();
+      } else {
+        STATE.profileAct = nextAct;
+        reloadProfileFilters();
+      }
+    });
+  }
+
+  function renderStatsView() {
+    const container = document.getElementById("view-container");
+    container.classList.remove("is-settings-view");
+    if (!STATE.profileData) {
+      container.innerHTML = `<div class="loading-shell"><div class="m3-spinner"></div><p>${escHtml(t("loading_stats"))}</p></div>`;
+      return;
+    }
+    container.innerHTML = `
+      <div class="view-inner">
+        <div class="view-header-row">
+          <h1 class="view-bicolor-title">${escHtml(t("hero_stats_prefix"))} <span class="accent-word">${escHtml(t("hero_stats_accent"))}</span></h1>
+        </div>
+        ${renderProfileMarkup(STATE.profileData, "stats")}
+      </div>
+    `;
+    wireMatchOpeners(container, STATE.profileData);
+    wireProfileFilterControls(container, "stats");
+    wireRrChartInteractions(container, STATE.profileData.rr_trend || []);
+  }
+
+  // ==================== RENDER: SEARCH VIEW ====================
+  async function runPlayerSearch(rawQuery, keepActFilter = false) {
+    const clean = (rawQuery || STATE.searchQuery || "").trim();
+    if (!clean.includes("#")) {
+      STATE.searchError = t("search_format_err");
+      renderSearchView();
+      return;
+    }
+    const { name, tag } = splitRiotId(clean);
+    if (!name || !tag) {
+      STATE.searchError = t("search_missing_parts_err");
+      renderSearchView();
+      return;
+    }
+
+    const prevId = STATE.searchResult?.player?.riot_id || "";
+    if (!keepActFilter && clean.toLowerCase() !== prevId.toLowerCase()) {
+      STATE.searchAct = "latest";
+    }
+
+    STATE.searchQuery = clean;
+    STATE.searchLoading = true;
+    STATE.searchError = "";
+    renderSearchView();
+
+    try {
+      const res = await apiGet(
+        `/api/search?name=${encodeURIComponent(name)}&tag=${encodeURIComponent(tag)}&region=${encodeURIComponent(STATE.searchRegion)}&mode=${encodeURIComponent(STATE.searchMode)}&act=${encodeURIComponent(STATE.searchAct)}`
+      );
+      STATE.searchResult = res;
+      const resolvedRegion = String(res?.player?.region || "").toLowerCase();
+      if (VALID_SEARCH_REGIONS.has(resolvedRegion)) {
+        STATE.searchRegion = resolvedRegion;
+      }
+      const boot = await apiGet("/api/bootstrap");
+      STATE.settings = boot.settings;
+    } catch (err) {
+      STATE.searchError = err.message;
+      STATE.searchResult = null;
+    } finally {
+      STATE.searchLoading = false;
+      renderSearchView();
+    }
+  }
+
+  function renderSearchView() {
+    const container = document.getElementById("view-container");
+    container.classList.remove("is-settings-view");
+    const hasKey = Boolean(STATE.settings?.henrik_api_key);
+    const recents = STATE.settings?.recent_searches || [];
+    const regions = ["latam", "na", "br", "eu", "ap", "kr"];
+
+    const recentHtml = recents.length
+      ? `
+        <div style="display:flex; align-items:center; flex-wrap:wrap; gap:7px;">
+          <span class="sub-muted" style="font-weight:600;">${escHtml(t("search_recent"))}</span>
+          ${recents
+            .map(
+              (r) => `
+                <button class="pill-choice recent-search-btn" data-riotid="${escHtml(r.riot_id)}" data-region="${escHtml(r.region || "latam")}" type="button">
+                  ${r.tier_icon ? `<img src="${escHtml(r.tier_icon)}" alt="" style="width:15px; height:15px;" />` : ""}
+                  <span>${escHtml(r.riot_id)}</span>
+                </button>
+              `
+            )
+            .join("")}
+        </div>
+      `
+      : "";
+
+    const noticeHtml = !hasKey
+      ? `
+        <div class="live-info-strip">
+          <span>${escHtml(t("search_no_key_notice"))}</span>
+          <button class="asteria-pill-btn primary" id="btn-search-go-settings" type="button">${escHtml(t("search_setup_key_btn"))}</button>
+        </div>
+      `
+      : "";
+
+    let bodyHtml = "";
+    if (STATE.searchLoading) {
+      bodyHtml = `<div class="loading-shell"><div class="m3-spinner"></div><p>${escHtml(t("loading_search"))}</p></div>`;
+    } else if (STATE.searchError) {
+      bodyHtml = `
+        <div class="m3-card" style="padding:18px 20px; border-color:rgba(248,113,113,0.4); background:var(--loss-red-soft); color:var(--md-on-loss-container);">
+          <strong>${escHtml(t("search_error_prefix"))}</strong> ${escHtml(STATE.searchError)}
+        </div>
+      `;
+    } else if (STATE.searchResult) {
+      bodyHtml = renderProfileMarkup(STATE.searchResult, "search");
+    } else {
+      bodyHtml = `
+        <div class="m3-card search-empty-card">
+          ${asteriaBrandMarkHtml("is-md")}
+          <p class="search-empty-text">${escHtml(t("search_empty_prompt"))}</p>
+        </div>
+      `;
+    }
+
+    container.innerHTML = `
+      <div class="view-inner">
+        <div class="view-header-row">
+          <h1 class="view-bicolor-title">${escHtml(t("hero_search_prefix"))} <span class="accent-word">${escHtml(t("hero_search_accent"))}</span></h1>
+        </div>
+
+        <section class="m3-card search-hero-card">
+          <div class="search-form-row">
+            <input id="search-input" class="m3-input search-input-main" type="text" placeholder="${escHtml(t("search_placeholder"))}" value="${escHtml(STATE.searchQuery)}" />
+            <button id="search-submit-btn" class="m3-btn m3-btn-filled" type="button">${escHtml(t("search_btn"))}</button>
+          </div>
+          <div class="region-pills">
+            ${regions
+              .map(
+                (reg) => `<button class="pill-choice region-btn ${STATE.searchRegion === reg ? "active" : ""}" data-region="${reg}" type="button">${reg.toUpperCase()}</button>`
+              )
+              .join("")}
+          </div>
+          ${recentHtml}
+        </section>
+        ${noticeHtml}
+        ${bodyHtml}
+      </div>
+    `;
+
+    wireMatchOpeners(container, STATE.searchResult);
+    wireProfileFilterControls(container, "search");
+    wireRrChartInteractions(container, STATE.searchResult?.rr_trend || []);
+
+    const input = document.getElementById("search-input");
+    input?.addEventListener("input", (e) => {
+      STATE.searchQuery = e.target.value;
+    });
+    input?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") runPlayerSearch(input.value);
+    });
+    document.getElementById("search-submit-btn")?.addEventListener("click", () => runPlayerSearch(input?.value));
+    document.getElementById("btn-search-go-settings")?.addEventListener("click", () => navigateToSettings("henrik"));
+
+    container.querySelectorAll(".region-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        STATE.searchRegion = btn.dataset.region;
+        renderSearchView();
+      });
+    });
+
+    container.querySelectorAll(".recent-search-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        STATE.searchQuery = btn.dataset.riotid || "";
+        STATE.searchRegion = (btn.dataset.region || "latam").toLowerCase();
+        runPlayerSearch(STATE.searchQuery);
+      });
+    });
+  }
+
+  // ==================== RENDER: TWO-COLUMN SETTINGS ====================
+  function settingsIconSvg(kind) {
+    const map = {
+      user: '<circle cx="12" cy="8" r="4"></circle><path d="M5 20a7 7 0 0 1 14 0"></path>',
+      activity: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>',
+      palette: '<circle cx="13.5" cy="6.5" r="0.5" fill="currentColor"></circle><circle cx="17.5" cy="10.5" r="0.5" fill="currentColor"></circle><circle cx="8.5" cy="7.5" r="0.5" fill="currentColor"></circle><circle cx="6.5" cy="12.5" r="0.5" fill="currentColor"></circle><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"></path>',
+      overlay: '<rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect>',
+      key: '<circle cx="7.5" cy="15.5" r="5.5"></circle><path d="m21 2-9.6 9.6"></path><path d="m15.5 7.5 3 3L22 7l-3-3"></path>',
+      discord: '<path d="M9 12h.01"></path><path d="M15 12h.01"></path><path d="M7.5 7.5c3.5-1 5.5-1 9 0"></path><path d="M7 16.5c3.5 1 6.5 1 10 0"></path><path d="M15.5 17c0 1 1.5 3 2 3 1.5 0 2.833-1.667 3.5-3 .667-1.667.5-5.833-1.5-11.5-1.457-1.015-3-1.34-4.5-1.5l-1 2.5"></path><path d="M8.5 17c0 1-1.356 3-1.832 3-1.429 0-2.698-1.667-3.333-3-.635-1.667-.476-5.833 1.428-11.5C6.151 4.485 7.545 4.16 9 4l1 2.5"></path>',
+      database: '<ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"></path>',
+      info: '<circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line>',
+      book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>',
+      globe: '<circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>',
+      eye: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path><circle cx="12" cy="12" r="3"></circle>',
+      play: '<polygon points="5 3 19 12 5 21 5 3"></polygon>',
+      monitor: '<rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line>',
+      shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>',
+      sun: '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path>',
+      refresh: '<polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>',
+    };
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${map[kind] || map.info}</svg>`;
+  }
+
+  function renderSettingsPaneMarkup() {
+    const s = STATE.settings || {};
+    const diag = STATE.diagnostics || {};
+    const curLang = lang();
+    const I18n = window.AsteriaI18n;
+    const curScheme = s.color_scheme === "accent" ? "accent" : "monochrome";
+    const palettes = window.AsteriaTheme.PRESET_PALETTES;
+    const profile = STATE.profileData;
+    const pName = profile?.player?.riot_id || s.player_riot_id || "Asteria#VAL";
+    const pRank = profile?.rank?.current_tier
+      ? `${I18n.localizeRankName(profile.rank.current_tier.name, curLang)} · ${profile.rank.rr ?? 0} RR`
+      : t("settings_account_local_profile");
+    const pIcon = profile?.rank?.current_tier?.large_icon || profile?.rank?.current_tier?.small_icon || FALLBACK_ICON_DATA;
+    const pRegion = (profile?.player?.region || diag.region || s.region || "latam").toUpperCase();
+    const pLevel = profile?.player?.level ? t("level_label", { lvl: profile.player.level }) : t("settings_account_local_profile");
+    const hasKey = Boolean(s.henrik_api_key);
+    const isConnected = Boolean(diag.riot_client_reachable);
+
+    const closeBtnHtml = `
+      <button id="btn-settings-close" class="m3-icon-btn" type="button" title="${escHtml(t("settings_close_tip"))}" aria-label="${escHtml(t("win_close"))}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    `;
+
+    // Global live settings search across all tabs
+    const rawQuery = STATE.settingsQuery.trim();
+    if (rawQuery) {
+      const q = rawQuery.toLowerCase();
+      const index = [
+        { tab: "account", icon: "user", title: t("settings_riot_id"), desc: t("settings_riot_id_desc"), keywords: "riot id name tag account cuenta perfil" },
+        { tab: "account", icon: "globe", title: t("settings_default_region"), desc: t("settings_default_region_desc"), keywords: "region latam na eu br ap kr shard" },
+        { tab: "account", icon: "monitor", title: t("settings_account_sec_client"), desc: t("diag_riot_api") + " · " + t("diag_lockfile"), keywords: "lockfile riot client status version diagnostics diagnostico" },
+        { tab: "tracker", icon: "eye", title: t("settings_reveal_hidden_label"), desc: t("settings_reveal_hidden_desc"), keywords: "hidden incognito streamer nombre oculto reveal" },
+        { tab: "tracker", icon: "play", title: t("settings_preview_title"), desc: t("settings_preview_desc"), keywords: "demo preview live simulation escenario scenario" },
+        { tab: "appearance", icon: "sun", title: t("settings_theme_label"), desc: t("settings_theme_desc"), keywords: "dark light theme tema oscuro claro" },
+        { tab: "appearance", icon: "globe", title: t("settings_lang_label"), desc: t("settings_lang_desc"), keywords: "language idioma english espanol es en" },
+        { tab: "appearance", icon: "palette", title: t("settings_palette_label"), desc: t("settings_palette_desc"), keywords: "color palette accent cobalt monochrome personalizado" },
+        { tab: "overlay", icon: "overlay", title: t("settings_overlay_row_main"), desc: t("settings_overlay_row_main_desc"), soon: true, keywords: "overlay in-game hud proximamente coming soon" },
+        { tab: "henrik", icon: "key", title: t("settings_henrik_key"), desc: t("settings_henrik_key_desc"), keywords: "henrik api key clave token search" },
+        { tab: "discord", icon: "discord", title: t("settings_discord_row_rpc"), desc: t("settings_discord_row_rpc_desc"), keywords: "discord rpc rich presence actividad estado" },
+        { tab: "discord", icon: "activity", title: t("settings_discord_row_rank"), desc: t("settings_discord_row_rank_desc"), keywords: "discord rpc rank score rango marcador mapa" },
+        { tab: "cache", icon: "refresh", title: t("settings_cache_clear_label"), desc: t("settings_cache_clear_desc"), keywords: "cache storage refresh limpiar actualizar datos" },
+        { tab: "about", icon: "info", title: t("settings_about_title"), desc: `Asteria Tracker v${STATE.appVersion}`, keywords: "about version acerca webview2" },
+        { tab: "help", icon: "book", title: t("settings_henrik_guide_q"), desc: t("settings_help_sub"), keywords: "help guide docs ayuda guia key" },
+      ];
+      const matches = index.filter((item) =>
+        `${item.title} ${item.desc} ${item.keywords}`.toLowerCase().includes(q)
+      );
+
+      const rowsHtml = matches.length
+        ? matches
+            .map(
+              (item) => `
+                <div class="settings-item-row ${item.soon ? "is-soon" : ""}">
+                  <div class="settings-item-left">
+                    <span class="settings-icon-box">${settingsIconSvg(item.icon)}</span>
+                    <div class="settings-item-copy">
+                      <div class="settings-item-title-line">
+                        <span class="setting-name">${escHtml(item.title)}</span>
+                        ${item.soon ? `<span class="settings-status-pill soon">${escHtml(t("settings_coming_soon"))}</span>` : ""}
+                      </div>
+                      <span class="setting-desc">${escHtml(item.desc)}</span>
+                    </div>
+                  </div>
+                  <div class="settings-item-right">
+                    <button class="asteria-pill-btn" data-jump-settings-tab="${escHtml(item.tab)}" type="button">${escHtml(t("settings_account_open_api"))}</button>
+                  </div>
+                </div>
+              `
+            )
+            .join("")
+        : `<div class="settings-item-row"><span class="setting-desc">${escHtml(t("settings_search_empty", { query: rawQuery }))}</span></div>`;
+
+      return `
+        <div class="settings-pane-inner">
+          <div class="settings-pane-head">
+            <div>
+              <h2 class="settings-pane-title">${escHtml(t("settings_search_results_title"))}</h2>
+              <p class="settings-pane-sub">${escHtml(t("settings_search_results_sub", { query: rawQuery }))}</p>
+            </div>
+            ${closeBtnHtml}
+          </div>
+          <div class="settings-group-card">${rowsHtml}</div>
+        </div>
+      `;
+    }
+
+    const tab = STATE.settingsTab || "account";
+
+    if (tab === "account") {
+      return `
+        <div class="settings-pane-inner">
+          <div class="settings-pane-head">
+            <div>
+              <h2 class="settings-pane-title">${escHtml(t("settings_nav_account"))}</h2>
+              <p class="settings-pane-sub">${escHtml(t("settings_account_sub"))}</p>
+            </div>
+            ${closeBtnHtml}
+          </div>
+
+          <div class="settings-account-hero">
+            <div class="settings-hero-avatar-wrap">
+              <img src="${escHtml(pIcon)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+              <span class="settings-hero-dot ${isConnected ? "live" : ""}"></span>
+            </div>
+            <div class="settings-hero-meta">
+              <div class="settings-hero-name-row">
+                <span class="settings-hero-name">${escHtml(pName)}</span>
+                <span class="m3-chip chip-tonal tabular-nums">${escHtml(pRank)}</span>
+              </div>
+              <div class="settings-hero-sub">${escHtml(pRegion)} · ${escHtml(pLevel)}</div>
+            </div>
+          </div>
+
+          <section class="settings-section">
+            <div class="settings-section-label">${escHtml(t("settings_account_sec_identity"))}</div>
+            <div class="settings-group-card">
+              <div class="settings-item-row is-column">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("user")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_riot_id"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_riot_id_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-inline-form">
+                  <input id="inp-riot-id" class="m3-input" type="text" placeholder="Nombre#TAG" value="${escHtml(s.player_riot_id || "")}" />
+                  <button id="btn-save-account-identity" class="asteria-pill-btn primary" type="button">${escHtml(t("settings_save_btn"))}</button>
+                </div>
+              </div>
+
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("globe")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_default_region"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_default_region_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <select id="sel-region" class="m3-select" style="height:34px; min-width:130px;">
+                    ${["auto", "latam", "na", "br", "eu", "ap", "kr"]
+                      .map((r) => `<option value="${r}" ${s.region === r ? "selected" : ""}>${r === "auto" ? escHtml(t("settings_region_auto")) : r.toUpperCase()}</option>`)
+                      .join("")}
+                  </select>
+                </div>
+              </div>
+
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("key")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_henrik_title"))}</span>
+                    <span class="setting-desc">${escHtml(hasKey ? t("settings_account_key_ok") : t("settings_account_key_missing"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <button class="asteria-pill-btn" data-jump-settings-tab="henrik" type="button">${escHtml(t("settings_account_open_api"))}</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <div class="settings-section-label">${escHtml(t("settings_account_sec_client"))}</div>
+            <div class="settings-group-card">
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("monitor")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("diag_lockfile"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_riot_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <span class="settings-status-pill ${diag.lockfile_found ? "ok" : ""}">${escHtml(diag.lockfile_found ? t("diag_lockfile_yes") : t("diag_lockfile_no"))}</span>
+                </div>
+              </div>
+
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("activity")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("diag_riot_api"))}</span>
+                    <span class="setting-desc">${escHtml(t("diag_region_shard"))}: ${escHtml((diag.region || "latam").toUpperCase())} / ${escHtml((diag.shard || "na").toUpperCase())}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <span class="settings-status-pill ${diag.riot_client_reachable ? "ok" : ""}">${escHtml(diag.riot_client_reachable ? t("diag_riot_yes") : t("diag_riot_no"))}</span>
+                </div>
+              </div>
+
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("info")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("diag_client_ver"))}</span>
+                    <span class="setting-desc tabular-nums" style="font-family:var(--font-mono);">${escHtml(diag.client_version || "—")}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <span class="settings-status-pill ok">${escHtml(t("settings_riot_badge"))}</span>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      `;
+    }
+
+    if (tab === "tracker") {
+      const revealOn = s.reveal_hidden_names !== false;
+      const curScen = s.demo_scenario || "ingame";
+      return `
+        <div class="settings-pane-inner">
+          <div class="settings-pane-head">
+            <div>
+              <h2 class="settings-pane-title">${escHtml(t("settings_tracker_title"))}</h2>
+              <p class="settings-pane-sub">${escHtml(t("settings_tracker_sub"))}</p>
+            </div>
+            ${closeBtnHtml}
+          </div>
+
+          <section class="settings-section">
+            <div class="settings-section-label">${escHtml(t("settings_tracker_sec_live"))}</div>
+            <div class="settings-group-card">
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("activity")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_riot_title"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_riot_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <span class="settings-status-pill ok">${escHtml(t("settings_riot_badge"))}</span>
+                </div>
+              </div>
+
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("eye")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_reveal_hidden_label"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_reveal_hidden_desc"))}</span>
+                    ${revealOn && !hasKey ? `<span class="setting-hint-warn">${escHtml(t("settings_reveal_hidden_needs_key"))}</span>` : ""}
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  ${revealOn && !hasKey ? `<button class="asteria-pill-btn" data-jump-settings-tab="henrik" type="button">${escHtml(t("settings_account_open_api"))}</button>` : ""}
+                  <label class="asteria-switch">
+                    <input id="chk-reveal-hidden" type="checkbox" ${revealOn ? "checked" : ""} />
+                    <span class="asteria-switch-track"></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <div class="settings-section-label">${escHtml(t("settings_tracker_sec_preview"))}</div>
+            <div class="settings-group-card">
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("play")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_preview_title"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_preview_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <div class="segmented-bar">
+                    <button class="seg-btn ${s.demo_mode === "auto" ? "active" : ""}" data-demo-mode="auto" type="button">${escHtml(t("demo_auto"))}</button>
+                    <button class="seg-btn ${s.demo_mode === "demo" ? "active" : ""}" data-demo-mode="demo" type="button">${escHtml(t("demo_always"))}</button>
+                    <button class="seg-btn ${s.demo_mode === "live_only" ? "active" : ""}" data-demo-mode="live_only" type="button">${escHtml(t("demo_live_only"))}</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("monitor")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_demo_scenario_label"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_demo_scenario_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <div class="segmented-bar">
+                    <button class="seg-btn ${curScen === "ingame" ? "active" : ""}" data-set-scenario="ingame" type="button">${escHtml(t("scen_ingame"))}</button>
+                    <button class="seg-btn ${curScen === "deathmatch" ? "active" : ""}" data-set-scenario="deathmatch" type="button">${escHtml(t("scen_deathmatch"))}</button>
+                    <button class="seg-btn ${curScen === "pregame" ? "active" : ""}" data-set-scenario="pregame" type="button">${escHtml(t("scen_pregame"))}</button>
+                    <button class="seg-btn ${curScen === "menus" ? "active" : ""}" data-set-scenario="menus" type="button">${escHtml(t("scen_menus"))}</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      `;
+    }
+
+    if (tab === "appearance") {
+      const paletteChipsHtml = palettes
+        .map((p) => {
+          const isActive = p.isMonochrome
+            ? curScheme === "monochrome"
+            : curScheme === "accent" && String(s.seed_color).toLowerCase() === p.hex.toLowerCase();
+          const dotClass = p.isMonochrome ? "palette-dot mono" : "palette-dot";
+          const dotStyle = p.isMonochrome ? "" : `style="background:${p.hex}"`;
+          return `
+            <button
+              class="palette-chip ${isActive ? "active" : ""}"
+              data-palette-id="${escHtml(p.id)}"
+              data-palette-hex="${escHtml(p.hex)}"
+              type="button"
+            >
+              <span class="${dotClass}" ${dotStyle}></span>
+              <span>${escHtml(t(p.labelKey))}</span>
+            </button>
+          `;
+        })
+        .join("");
+
+      return `
+        <div class="settings-pane-inner">
+          <div class="settings-pane-head">
+            <div>
+              <h2 class="settings-pane-title">${escHtml(t("settings_appearance_title"))}</h2>
+              <p class="settings-pane-sub">${escHtml(t("settings_appearance_sub"))}</p>
+            </div>
+            ${closeBtnHtml}
+          </div>
+
+          <section class="settings-section">
+            <div class="settings-section-label">${escHtml(t("settings_appearance_sec_general"))}</div>
+            <div class="settings-group-card">
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("sun")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_theme_label"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_theme_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <div class="segmented-bar">
+                    <button class="seg-btn ${s.theme_mode === "dark" ? "active" : ""}" data-set-theme="dark" type="button">${escHtml(t("settings_theme_dark"))}</button>
+                    <button class="seg-btn ${s.theme_mode === "light" ? "active" : ""}" data-set-theme="light" type="button">${escHtml(t("settings_theme_light"))}</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("globe")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_lang_label"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_lang_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <div class="segmented-bar">
+                    <button class="seg-btn ${curLang === "es" ? "active" : ""}" data-set-lang="es" type="button">Español</button>
+                    <button class="seg-btn ${curLang === "en" ? "active" : ""}" data-set-lang="en" type="button">English</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <div class="settings-section-label">${escHtml(t("settings_appearance_sec_accent"))}</div>
+            <div class="settings-group-card">
+              <div class="settings-item-row is-column">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("palette")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_palette_label"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_palette_desc"))}</span>
+                  </div>
+                </div>
+                <div class="palette-grid">
+                  ${paletteChipsHtml}
+                  <label class="palette-chip" title="${escHtml(t("settings_custom_color"))}">
+                    <input id="custom-seed-picker" type="color" value="${escHtml(s.seed_color || "#5B8CFF")}" style="width:18px; height:18px; border:none; background:none; padding:0; cursor:pointer;" />
+                    <span>${escHtml(t("settings_custom_color"))}</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      `;
+    }
+
+    if (tab === "overlay") {
+      return `
+        <div class="settings-pane-inner">
+          <div class="settings-pane-head">
+            <div>
+              <h2 class="settings-pane-title">${escHtml(t("settings_overlay_title"))}</h2>
+              <p class="settings-pane-sub">${escHtml(t("settings_overlay_sub"))}</p>
+            </div>
+            ${closeBtnHtml}
+          </div>
+
+          <section class="settings-section">
+            <div class="settings-group-card">
+              <div class="settings-item-row is-soon">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("overlay")}</span>
+                  <div class="settings-item-copy">
+                    <div class="settings-item-title-line">
+                      <span class="setting-name">${escHtml(t("settings_overlay_row_main"))}</span>
+                      <span class="settings-status-pill soon">${escHtml(t("settings_coming_soon"))}</span>
+                    </div>
+                    <span class="setting-desc">${escHtml(t("settings_overlay_row_main_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <label class="asteria-switch is-disabled">
+                    <input type="checkbox" disabled />
+                    <span class="asteria-switch-track"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="settings-item-row is-soon">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("monitor")}</span>
+                  <div class="settings-item-copy">
+                    <div class="settings-item-title-line">
+                      <span class="setting-name">${escHtml(t("settings_overlay_row_hud"))}</span>
+                      <span class="settings-status-pill soon">${escHtml(t("settings_coming_soon"))}</span>
+                    </div>
+                    <span class="setting-desc">${escHtml(t("settings_overlay_row_hud_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <label class="asteria-switch is-disabled">
+                    <input type="checkbox" disabled />
+                    <span class="asteria-switch-track"></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <div class="settings-note-box">${escHtml(t("settings_overlay_note"))}</div>
+        </div>
+      `;
+    }
+
+    if (tab === "henrik") {
+      return `
+        <div class="settings-pane-inner">
+          <div class="settings-pane-head">
+            <div>
+              <h2 class="settings-pane-title">${escHtml(t("settings_henrik_title"))}</h2>
+              <p class="settings-pane-sub">${escHtml(t("settings_henrik_sub"))}</p>
+            </div>
+            ${closeBtnHtml}
+          </div>
+
+          <section class="settings-section">
+            <div class="settings-group-card">
+              <div class="settings-item-row is-column">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("key")}</span>
+                  <div class="settings-item-copy">
+                    <div class="settings-item-title-line">
+                      <span class="setting-name">${escHtml(t("settings_henrik_key"))}</span>
+                      <span class="settings-status-pill ${hasKey ? "ok" : ""}">${escHtml(hasKey ? t("settings_remote_badge") : t("diag_riot_no"))}</span>
+                    </div>
+                    <span class="setting-desc">${escHtml(t("settings_henrik_key_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-inline-form">
+                  <input id="inp-henrik-key" class="m3-input" type="password" placeholder="HDEV-..." value="${escHtml(s.henrik_api_key || "")}" />
+                  <button id="btn-test-henrik" class="asteria-pill-btn" type="button">${escHtml(t("settings_test_btn"))}</button>
+                  <button id="btn-save-api" class="asteria-pill-btn primary" type="button">${escHtml(t("settings_save_btn"))}</button>
+                </div>
+              </div>
+
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("globe")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_default_region"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_default_region_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <select id="sel-region" class="m3-select" style="height:34px; min-width:130px;">
+                    ${["auto", "latam", "na", "br", "eu", "ap", "kr"]
+                      .map((r) => `<option value="${r}" ${s.region === r ? "selected" : ""}>${r === "auto" ? escHtml(t("settings_region_auto")) : r.toUpperCase()}</option>`)
+                      .join("")}
+                  </select>
+                </div>
+              </div>
+
+              <div class="settings-item-row is-column">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("user")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_riot_id"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_riot_id_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-inline-form">
+                  <input id="inp-riot-id" class="m3-input" type="text" placeholder="Nombre#TAG" value="${escHtml(s.player_riot_id || "")}" />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <div class="settings-section-label">${escHtml(t("settings_henrik_guide_q"))}</div>
+            <div class="settings-note-box">
+              <ol style="margin:0; padding-left:18px; display:flex; flex-direction:column; gap:6px;">
+                <li>${escHtml(t("settings_henrik_s1"))}</li>
+                <li>${escHtml(t("settings_henrik_s2"))}</li>
+                <li>${escHtml(t("settings_henrik_s3"))}</li>
+              </ol>
+            </div>
+          </section>
+        </div>
+      `;
+    }
+
+    if (tab === "discord") {
+      const rpcEnabled = Boolean(s.discord_rpc_enabled);
+      const showRankScore = s.discord_rpc_show_rank_score !== false;
+      const pill = getDiscordRpcPillModel();
+      return `
+        <div class="settings-pane-inner">
+          <div class="settings-pane-head">
+            <div>
+              <div class="settings-pane-title-row">
+                <h2 class="settings-pane-title">${escHtml(t("settings_discord_title"))}</h2>
+                <span id="discord-rpc-status-pill" class="discord-rpc-pill ${pill.cls}">
+                  ${pill.showDot ? '<span class="rpc-pill-dot" aria-hidden="true"></span>' : ""}
+                  <span>${escHtml(pill.text)}</span>
+                </span>
+              </div>
+              <p class="settings-pane-sub">${escHtml(t("settings_discord_sub"))}</p>
+            </div>
+            ${closeBtnHtml}
+          </div>
+
+          <section class="settings-section">
+            <div class="settings-group-card">
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("discord")}</span>
+                  <div class="settings-item-copy">
+                    <div class="settings-item-title-line">
+                      <span class="setting-name">${escHtml(t("settings_discord_row_rpc"))}</span>
+                    </div>
+                    <span class="setting-desc">${escHtml(t("settings_discord_row_rpc_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <label class="asteria-switch">
+                    <input id="chk-discord-rpc-enabled" type="checkbox" ${rpcEnabled ? "checked" : ""} />
+                    <span class="asteria-switch-track"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div id="row-discord-rpc-rank" class="settings-item-row ${rpcEnabled ? "" : "is-dependent-disabled"}">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("activity")}</span>
+                  <div class="settings-item-copy">
+                    <div class="settings-item-title-line">
+                      <span class="setting-name">${escHtml(t("settings_discord_row_rank"))}</span>
+                    </div>
+                    <span class="setting-desc">${escHtml(t("settings_discord_row_rank_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <label class="asteria-switch ${rpcEnabled ? "" : "is-disabled"}">
+                    <input id="chk-discord-rpc-rank" type="checkbox" ${showRankScore ? "checked" : ""} ${rpcEnabled ? "" : "disabled"} />
+                    <span class="asteria-switch-track"></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      `;
+    }
+
+    if (tab === "cache") {
+      const recentsCount = (s.recent_searches || []).length;
+      return `
+        <div class="settings-pane-inner">
+          <div class="settings-pane-head">
+            <div>
+              <h2 class="settings-pane-title">${escHtml(t("settings_cache_title"))}</h2>
+              <p class="settings-pane-sub">${escHtml(t("settings_cache_sub"))}</p>
+            </div>
+            ${closeBtnHtml}
+          </div>
+
+          <section class="settings-section">
+            <div class="settings-group-card">
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("refresh")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_cache_clear_label"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_cache_clear_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <button id="btn-settings-clear-cache" class="asteria-pill-btn primary" type="button">${escHtml(t("settings_cache_clear_btn"))}</button>
+                </div>
+              </div>
+
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("database")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_cache_recent_label"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_cache_recent_desc", { n: recentsCount }))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <span class="settings-status-pill tabular-nums">${escHtml(recentsCount)}</span>
+                </div>
+              </div>
+
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("shield")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_cache_assets_label"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_cache_assets_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <span class="settings-status-pill ok">${escHtml(t("settings_cache_assets_ok"))}</span>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      `;
+    }
+
+    if (tab === "about") {
+      return `
+        <div class="settings-pane-inner">
+          <div class="settings-pane-head">
+            <div>
+              <h2 class="settings-pane-title">${escHtml(t("settings_about_title"))}</h2>
+              <p class="settings-pane-sub">${escHtml(t("settings_about_sub"))}</p>
+            </div>
+            ${closeBtnHtml}
+          </div>
+
+          <div class="settings-about-hero">
+            ${asteriaBrandMarkHtml("is-hero")}
+            <div class="settings-about-meta">
+              <div class="settings-about-title-row">
+                <span class="settings-about-name">Asteria Tracker</span>
+                <span class="settings-status-pill tabular-nums" style="font-family:var(--font-mono);">v${escHtml(STATE.appVersion)}</span>
+              </div>
+              <div class="settings-about-sub">Valorant Companion · ${escHtml(t("settings_about_mode_val"))}</div>
+            </div>
+          </div>
+
+          <section class="settings-section">
+            <div class="settings-group-card">
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("info")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_about_version"))}</span>
+                    <span class="setting-desc">Asteria Tracker</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <span class="settings-status-pill tabular-nums" style="font-family:var(--font-mono);">v${escHtml(STATE.appVersion)}</span>
+                </div>
+              </div>
+
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("monitor")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_about_engine"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_about_engine_val"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <span class="settings-status-pill">${escHtml(t("settings_material_badge"))}</span>
+                </div>
+              </div>
+
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("shield")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_about_mode"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_about_mode_val"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <span class="settings-status-pill ok">${escHtml(t("settings_riot_badge"))}</span>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      `;
+    }
+
+    // Help & Guide tab
+    return `
+      <div class="settings-pane-inner">
+        <div class="settings-pane-head">
+          <div>
+            <h2 class="settings-pane-title">${escHtml(t("settings_help_title"))}</h2>
+            <p class="settings-pane-sub">${escHtml(t("settings_help_sub"))}</p>
+          </div>
+          ${closeBtnHtml}
+        </div>
+
+        <section class="settings-section">
+          <div class="settings-section-label">${escHtml(t("settings_henrik_guide_q"))}</div>
+          <div class="settings-note-box">
+            <ol style="margin:0; padding-left:18px; display:flex; flex-direction:column; gap:6px;">
+              <li>${escHtml(t("settings_henrik_s1"))}</li>
+              <li>${escHtml(t("settings_henrik_s2"))}</li>
+              <li>${escHtml(t("settings_henrik_s3"))}</li>
+            </ol>
+            <div style="margin-top:12px;">
+              <button class="asteria-pill-btn primary" data-jump-settings-tab="henrik" type="button">${escHtml(t("settings_account_open_api"))}</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="settings-section">
+          <div class="settings-section-label">${escHtml(t("settings_account_sec_client"))}</div>
+          <div class="settings-group-card">
+            <div class="settings-item-row">
+              <div class="settings-item-left">
+                <span class="settings-icon-box">${settingsIconSvg("monitor")}</span>
+                <div class="settings-item-copy">
+                  <span class="setting-name">${escHtml(t("diag_lockfile"))}</span>
+                  <span class="setting-desc">${escHtml(t("diag_riot_api"))}: ${escHtml(diag.riot_client_reachable ? t("diag_riot_yes") : t("diag_riot_no"))}</span>
+                </div>
+              </div>
+              <div class="settings-item-right">
+                <span class="settings-status-pill ${diag.lockfile_found ? "ok" : ""}">${escHtml(diag.lockfile_found ? t("diag_lockfile_yes") : t("diag_lockfile_no"))}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  function wireSettingsPaneEvents(pane) {
+    if (!pane) return;
+
+    pane.querySelector("#btn-settings-close")?.addEventListener("click", () => {
+      navigateTo(STATE.lastNonSettingsView || "live");
+    });
+
+    pane.querySelectorAll("[data-jump-settings-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        STATE.settingsTab = btn.dataset.jumpSettingsTab || "account";
+        STATE.settingsQuery = "";
+        renderSettingsView();
+      });
+    });
+
+    pane.querySelectorAll("[data-set-theme]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const next = b.dataset.setTheme;
+        await saveSettingsPatch({ theme_mode: next }, next === "light" ? t("toast_theme_light") : t("toast_theme_dark"));
+        renderSettingsView();
+      });
+    });
+
+    pane.querySelectorAll("[data-set-lang]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const nextLang = b.dataset.setLang === "en" ? "en" : "es";
+        await saveSettingsPatch({ language: nextLang }, window.AsteriaI18n.t("toast_lang_changed", nextLang));
+        renderSettingsView();
+      });
+    });
+
+    pane.querySelectorAll("[data-palette-id]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pid = btn.dataset.paletteId;
+        const phex = btn.dataset.paletteHex;
+        if (pid === "monochrome") {
+          await saveSettingsPatch({ color_scheme: "monochrome" }, t("toast_palette_mono"));
+        } else {
+          await saveSettingsPatch({ color_scheme: "accent", seed_color: phex }, t("toast_palette_accent"));
+        }
+        renderSettingsView();
+      });
+    });
+
+    pane.querySelector("#custom-seed-picker")?.addEventListener("change", async (e) => {
+      await saveSettingsPatch({ color_scheme: "accent", seed_color: e.target.value }, t("toast_palette_accent"));
+      renderSettingsView();
+    });
+
+    pane.querySelectorAll("[data-demo-mode]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await saveSettingsPatch({ demo_mode: btn.dataset.demoMode }, t("toast_preview_saved"));
+        await refreshAllData(false);
+        renderSettingsView();
+      });
+    });
+
+    pane.querySelectorAll("[data-set-scenario]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await saveSettingsPatch({ demo_scenario: btn.dataset.setScenario }, t("toast_preview_saved"));
+        await refreshAllData(false);
+        renderSettingsView();
+      });
+    });
+
+    pane.querySelector("#chk-reveal-hidden")?.addEventListener("change", async (e) => {
+      const nextVal = Boolean(e.target.checked);
+      await saveSettingsPatch(
+        { reveal_hidden_names: nextVal },
+        nextVal ? t("toast_reveal_hidden_on") : t("toast_reveal_hidden_off")
+      );
+      await refreshAllData(false);
+      renderSettingsView();
+    });
+
+    const rpcMainChk = pane.querySelector("#chk-discord-rpc-enabled");
+    const rpcRankChk = pane.querySelector("#chk-discord-rpc-rank");
+    const rpcRankRow = pane.querySelector("#row-discord-rpc-rank");
+
+    rpcMainChk?.addEventListener("change", async (e) => {
+      const nextEnabled = Boolean(e.target.checked);
+      const currentShowRank = rpcRankChk ? Boolean(rpcRankChk.checked) : (STATE.settings?.discord_rpc_show_rank_score !== false);
+      if (rpcRankRow) rpcRankRow.classList.toggle("is-dependent-disabled", !nextEnabled);
+      if (rpcRankChk) {
+        rpcRankChk.disabled = !nextEnabled;
+        rpcRankChk.closest(".asteria-switch")?.classList.toggle("is-disabled", !nextEnabled);
+      }
+      await syncDiscordRpcSettings(
+        nextEnabled,
+        currentShowRank,
+        nextEnabled ? t("toast_discord_rpc_on") : t("toast_discord_rpc_off")
+      );
+    });
+
+    rpcRankChk?.addEventListener("change", async (e) => {
+      const nextShowRank = Boolean(e.target.checked);
+      const currentEnabled = rpcMainChk ? Boolean(rpcMainChk.checked) : Boolean(STATE.settings?.discord_rpc_enabled);
+      await syncDiscordRpcSettings(
+        currentEnabled,
+        nextShowRank,
+        nextShowRank ? t("toast_discord_rank_on") : t("toast_discord_rank_off")
+      );
+    });
+
+    if (STATE.settingsTab === "discord" && !STATE.settingsQuery.trim()) {
+      pollDiscordRpcStatus();
+    }
+
+    pane.querySelector("#sel-region")?.addEventListener("change", async (e) => {
+      await saveSettingsPatch({ region: e.target.value || "auto" }, t("toast_settings_saved"));
+      await refreshAllData(false);
+      renderSettingsView();
+    });
+
+    pane.querySelector("#btn-save-account-identity")?.addEventListener("click", async () => {
+      const riotId = pane.querySelector("#inp-riot-id")?.value || "";
+      const region = pane.querySelector("#sel-region")?.value || STATE.settings?.region || "auto";
+      await saveSettingsPatch({ player_riot_id: riotId, region }, t("toast_settings_saved"));
+      await refreshAllData(false);
+      renderSettingsView();
+    });
+
+    pane.querySelector("#inp-riot-id")?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        (pane.querySelector("#btn-save-account-identity") || pane.querySelector("#btn-save-api"))?.click();
+      }
+    });
+
+    pane.querySelector("#inp-henrik-key")?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        pane.querySelector("#btn-save-api")?.click();
+      }
+    });
+
+    pane.querySelector("#btn-save-api")?.addEventListener("click", async () => {
+      const region = pane.querySelector("#sel-region")?.value || STATE.settings?.region || "auto";
+      const riotId = pane.querySelector("#inp-riot-id")?.value ?? STATE.settings?.player_riot_id ?? "";
+      const key = pane.querySelector("#inp-henrik-key")?.value || "";
+      await saveSettingsPatch({ region, player_riot_id: riotId, henrik_api_key: key }, t("toast_settings_saved"));
+      await refreshAllData(false);
+      renderSettingsView();
+    });
+
+    pane.querySelector("#btn-test-henrik")?.addEventListener("click", async () => {
+      const key = pane.querySelector("#inp-henrik-key")?.value || "";
+      try {
+        const res = await apiPost("/api/test-henrik", { api_key: key });
+        showSnackbar(res.message);
+      } catch (err) {
+        showSnackbar(err.message);
+      }
+    });
+
+    pane.querySelector("#btn-settings-clear-cache")?.addEventListener("click", async () => {
+      await refreshAllData(true);
+    });
+  }
+
+  function renderSettingsView() {
+    const container = document.getElementById("view-container");
+    container.classList.add("is-settings-view");
+    const s = STATE.settings || {};
+    const curLang = lang();
+    const I18n = window.AsteriaI18n;
+    const profile = STATE.profileData;
+    const pName = profile?.player?.name || s.player_riot_id || "Asteria";
+    const pSub = profile?.player?.tag
+      ? `#${profile.player.tag}`
+      : (profile?.rank?.current_tier ? I18n.localizeRankName(profile.rank.current_tier.name, curLang) : "Valorant");
+    const pIcon = profile?.rank?.current_tier?.small_icon || profile?.rank?.current_tier?.large_icon || FALLBACK_ICON_DATA;
+
+    const groups = [
+      {
+        label: t("settings_grp_account"),
+        items: [{ id: "account", label: t("settings_nav_account"), icon: "user" }],
+      },
+      {
+        label: t("settings_grp_tracker"),
+        items: [{ id: "tracker", label: t("settings_nav_tracker"), icon: "activity" }],
+      },
+      {
+        label: t("settings_grp_interface"),
+        items: [
+          { id: "appearance", label: t("settings_nav_appearance"), icon: "palette" },
+          { id: "overlay", label: t("settings_nav_overlay"), icon: "overlay", soon: true },
+        ],
+      },
+      {
+        label: t("settings_grp_integrations"),
+        items: [
+          { id: "henrik", label: t("settings_nav_henrik"), icon: "key" },
+          { id: "discord", label: t("settings_nav_discord"), icon: "discord" },
+        ],
+      },
+      {
+        label: t("settings_grp_app"),
+        items: [
+          { id: "cache", label: t("settings_nav_cache"), icon: "database" },
+          { id: "about", label: t("settings_nav_about"), icon: "info" },
+        ],
+      },
+      {
+        label: t("settings_grp_help"),
+        items: [{ id: "help", label: t("settings_nav_help"), icon: "book" }],
+      },
+    ];
+
+    const navHtml = groups
+      .map(
+        (grp) => `
+          <div class="settings-nav-group">
+            <div class="settings-nav-group-label">${escHtml(grp.label)}</div>
+            ${grp.items
+              .map(
+                (it) => `
+                  <button class="settings-nav-btn ${!STATE.settingsQuery.trim() && STATE.settingsTab === it.id ? "active" : ""}" data-settings-tab="${escHtml(it.id)}" type="button">
+                    ${settingsIconSvg(it.icon)}
+                    <span>${escHtml(it.label)}</span>
+                    ${it.soon ? `<span class="settings-nav-soon-dot" title="${escHtml(t("settings_coming_soon"))}"></span>` : ""}
+                  </button>
+                `
+              )
+              .join("")}
+          </div>
+        `
+      )
+      .join("");
+
+    container.innerHTML = `
+      <div class="settings-shell">
+        <aside class="settings-sidebar" aria-label="Settings navigation">
+          <div class="settings-search-wrap">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input id="settings-search-input" class="settings-search-input" type="text" placeholder="${escHtml(t("settings_search_placeholder"))}" value="${escHtml(STATE.settingsQuery)}" />
+          </div>
+
+          <div class="settings-nav-scroll">
+            ${navHtml}
+          </div>
+
+          <div class="settings-sidebar-profile">
+            <img class="settings-sidebar-avatar" src="${escHtml(pIcon)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+            <div class="settings-sidebar-user">
+              <span class="settings-sidebar-name">${escHtml(pName)}</span>
+              <span class="settings-sidebar-sub">${escHtml(pSub)}</span>
+            </div>
+            <button id="btn-settings-jump-stats" class="dock-icon-btn" type="button" title="${escHtml(t("nav_stats"))}" aria-label="${escHtml(t("nav_stats"))}">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 18l6-6-6-6"></path>
+              </svg>
+            </button>
+          </div>
+        </aside>
+
+        <section class="settings-pane" id="settings-pane-content">
+          ${renderSettingsPaneMarkup()}
+        </section>
+      </div>
+    `;
+
+    const pane = document.getElementById("settings-pane-content");
+    wireSettingsPaneEvents(pane);
+
+    container.querySelectorAll("[data-settings-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        STATE.settingsTab = btn.dataset.settingsTab || "account";
+        STATE.settingsQuery = "";
+        const searchInp = document.getElementById("settings-search-input");
+        if (searchInp) searchInp.value = "";
+        container.querySelectorAll("[data-settings-tab]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.settingsTab === STATE.settingsTab);
+        });
+        if (pane) {
+          pane.innerHTML = renderSettingsPaneMarkup();
+          pane.scrollTop = 0;
+          wireSettingsPaneEvents(pane);
+        }
+      });
+    });
+
+    document.getElementById("settings-search-input")?.addEventListener("input", (e) => {
+      STATE.settingsQuery = e.target.value;
+      const hasQuery = Boolean(STATE.settingsQuery.trim());
+      container.querySelectorAll("[data-settings-tab]").forEach((b) => {
+        b.classList.toggle("active", !hasQuery && b.dataset.settingsTab === STATE.settingsTab);
+      });
+      if (pane) {
+        pane.innerHTML = renderSettingsPaneMarkup();
+        wireSettingsPaneEvents(pane);
+      }
+    });
+
+    document.getElementById("btn-settings-jump-stats")?.addEventListener("click", () => {
+      navigateTo("stats");
+    });
+  }
+
+  // ==================== CENTERED PLAYER SUMMARY MODAL ====================
+  function openPlayerModal(player) {
+    const curLang = lang();
+    const I18n = window.AsteriaI18n;
+    const backdrop = document.getElementById("player-modal-backdrop");
+    const modal = document.getElementById("player-detail-modal");
+    const title = document.getElementById("player-modal-title");
+    const body = document.getElementById("player-modal-body");
+    if (!backdrop || !modal || !title || !body) return;
+
+    const isMaskedHidden = Boolean(player.incognito && !player.is_self && !player.incognito_revealed);
+    const displayTag = isMaskedHidden ? t("hidden_tag") : player.tag;
+    title.textContent = `${player.name}#${displayTag}`;
+
+    const currIcon = player.current_tier?.large_icon || player.current_tier?.small_icon || FALLBACK_ICON_DATA;
+    const peakIcon = player.peak_tier?.large_icon || player.peak_tier?.small_icon || FALLBACK_ICON_DATA;
+    const agentIcon = player.agent?.icon || FALLBACK_ICON_DATA;
+    const modalAvatar = player.in_lobby ? player.player_card || currIcon : agentIcon;
+    const currRankName = I18n.localizeRankName(player.current_tier?.name, curLang);
+    const peakRankName = I18n.localizeRankName(player.peak_tier?.name, curLang);
+    const roleName = I18n.localizeRole(player.agent?.role, curLang);
+    const modalHeadTitle = player.in_lobby
+      ? (Number(player.party_size || 1) > 1 ? t("lobby_role_party", { n: player.party_size }) : t("lobby_role_solo"))
+      : (player.agent?.name || "");
+    const modalSubText = player.in_lobby
+      ? t("level_label", { lvl: player.level || "—" })
+      : `${roleName} · ${t("level_label", { lvl: player.level || "—" })}`;
+    const partyMembersList = Array.isArray(player.party_members) ? player.party_members : [];
+    const partyBoxHtml =
+      player.party_group && partyMembersList.length
+        ? `
+          <div class="party-modal-box">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              <span class="setting-name">${escHtml(player.is_own_party ? t("party_modal_own") : t("party_modal_other"))}</span>
+              ${renderPartyBadge(player)}
+            </div>
+            <div class="party-modal-members">
+              ${partyMembersList.map((m) => `<span class="party-member-chip">${escHtml(m)}</span>`).join("")}
+            </div>
+            ${player.party_confidence === "likely" ? `<div class="sub-muted">${escHtml(t("party_modal_likely_note"))}</div>` : ""}
+          </div>
+        `
+        : "";
+    const winChar = t("win_letter");
+    const lossChar = t("loss_letter");
+
+    body.innerHTML = `
+      <div class="mini-stat-box" style="padding:14px;">
+        <img src="${escHtml(modalAvatar)}" alt="" style="width:48px; height:48px; border-radius:12px;" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+        <div style="flex:1; min-width:0;">
+          <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+            <span style="font-weight:700; font-size:15.5px;">${escHtml(modalHeadTitle)}</span>
+            ${player.is_self ? `<span class="badge-you">${escHtml(t("you_badge"))}</span>` : ""}
+            ${player.in_lobby && player.is_party_leader ? `<span class="badge-leader">${escHtml(t("lobby_leader"))}</span>` : ""}
+            ${player.incognito && !player.is_self && player.incognito_revealed ? `<span class="badge-hidden" title="${escHtml(t("incognito_revealed_tip"))}">${escHtml(t("incognito_badge"))}</span>` : ""}
+            ${renderPartyBadge(player)}
+          </div>
+          <div class="sub-muted">${escHtml(modalSubText)}</div>
+        </div>
+      </div>
+
+      ${partyBoxHtml}
+
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <div class="mini-stat-box">
+          <img src="${escHtml(currIcon)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+          <div>
+            <div class="sub-muted">${escHtml(t("col_current_rank"))}</div>
+            <div style="font-weight:700;">${escHtml(currRankName)}</div>
+            <div class="sub-muted tabular-nums">${escHtml(player.rr ?? 0)} RR</div>
+          </div>
+        </div>
+        <div class="mini-stat-box">
+          <img src="${escHtml(peakIcon)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+          <div>
+            <div class="sub-muted">${escHtml(t("peak_rank"))}</div>
+            <div style="font-weight:700;">${escHtml(peakRankName)}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="player-summary-kpis">
+        <div class="kpi-tile" style="padding:11px 12px;">
+          <span class="kpi-label">${escHtml(t("player_modal_act_wr"))}</span>
+          <span class="kpi-val" style="font-size:20px; color:var(--win-green);">${escHtml(player.act_winrate ?? 0)}%</span>
+        </div>
+        <div class="kpi-tile" style="padding:11px 12px;">
+          <span class="kpi-label">${escHtml(t("player_modal_act_rec"))}</span>
+          <span class="kpi-val" style="font-size:20px;">${escHtml(player.act_wins ?? 0)}${winChar}-${escHtml(player.act_losses ?? 0)}${lossChar}</span>
+        </div>
+        <div class="kpi-tile" style="padding:11px 12px;">
+          <span class="kpi-label">${escHtml(t("player_modal_kd"))}</span>
+          <span class="kpi-val" style="font-size:20px;">${player.kd != null ? Number(player.kd).toFixed(2) : "—"}</span>
+        </div>
+        <div class="kpi-tile" style="padding:11px 12px;">
+          <span class="kpi-label">${escHtml(t("player_modal_hs"))}</span>
+          <span class="kpi-val" style="font-size:20px;">${player.hs_pct != null ? `${player.hs_pct}%` : "—"}</span>
+        </div>
+      </div>
+
+      <div>
+        <div class="setting-name" style="margin-bottom:8px;">${escHtml(t("player_modal_form"))}</div>
+        <div style="display:flex; flex-direction:column; gap:6px;">
+          ${
+            (player.form || []).length
+              ? player.form
+                  .map((f) => {
+                    const sign = f.rr_delta > 0 ? `+${f.rr_delta}` : f.rr_delta;
+                    const resWord = f.result === "W" ? t("win_word") : f.result === "L" ? t("loss_word") : t("draw_word");
+                    return `
+                      <div class="setting-row" style="padding:8px 12px;">
+                        <span>${escHtml(f.map || I18n.localizeMode("competitive", curLang))}</span>
+                        <span class="rr-delta ${f.result === "W" ? "pos" : "neg"}">${escHtml(resWord)} · ${sign} RR</span>
+                      </div>
+                    `;
+                  })
+                  .join("")
+              : `<span class="sub-muted">${escHtml(t("player_modal_no_form"))}</span>`
+          }
+        </div>
+      </div>
+
+      ${
+        !isMaskedHidden && isSearchablePlayer(player)
+          ? `<button id="player-modal-search-btn" class="m3-btn m3-btn-filled" type="button">${escHtml(t("player_modal_inspect"))}</button>`
+          : `<div class="sub-muted">${escHtml(isMaskedHidden ? t("player_modal_hidden_note") : t("player_unsearchable"))}</div>`
+      }
+    `;
+
+    backdrop.classList.remove("hidden");
+    modal.classList.remove("hidden");
+    body.scrollTop = 0;
+
+    document.getElementById("player-modal-search-btn")?.addEventListener("click", () => {
+      if (isSearchablePlayer(player)) {
+        openProfileInSearch(`${player.name.trim()}#${player.tag.trim()}`, STATE.diagnostics?.region);
+      } else {
+        showSnackbar(t("player_unsearchable"));
+      }
+    });
+  }
+
+  function closePlayerModal() {
+    document.getElementById("player-modal-backdrop")?.classList.add("hidden");
+    document.getElementById("player-detail-modal")?.classList.add("hidden");
+  }
+
+  // ==================== MATCH SCOREBOARD MODAL ====================
+  function renderScoreboardSection(title, players, kind) {
+    const curLang = lang();
+    const I18n = window.AsteriaI18n;
+    const headerKind = kind === "ffa" ? "ally" : kind;
+    const sbGroup = kind === "enemy" ? "enemy" : "ally";
+    const rowsHtml = (players || [])
+      .map((pl, idx) => {
+        const agentIcon = pl.agent?.icon || FALLBACK_ICON_DATA;
+        const tierIcon = pl.tier?.small_icon || pl.tier?.large_icon || FALLBACK_ICON_DATA;
+        const rankName = I18n.localizeRankName(pl.tier?.name, curLang);
+        const canSearch = isSearchablePlayer(pl);
+        const riotIdLabel = canSearch ? `${pl.name.trim()}#${pl.tag.trim()}` : "";
+        return `
+          <div class="sb-row ${pl.is_target ? "is-target" : ""} ${canSearch ? "is-clickable" : ""}" data-sb-group="${sbGroup}" data-sb-idx="${idx}" tabindex="${canSearch ? "0" : "-1"}" role="button" title="${canSearch ? escHtml(t("match_modal_search_tip", { id: riotIdLabel })) : escHtml(t("player_unsearchable"))}">
+            <div class="player-cell">
+              <div class="agent-avatar-wrap" style="width:34px; height:34px; border-radius:9px;">
+                <img src="${escHtml(agentIcon)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+              </div>
+              <div class="player-name-block">
+                <div class="player-name-line">
+                  <span class="player-name" style="font-size:13px;">${escHtml(pl.name)}</span>
+                  <span class="player-tag">#${escHtml(pl.tag)}</span>
+                  ${pl.placement ? `<span class="mvp-chip">${escHtml(pl.placement)}</span>` : ""}
+                  ${canSearch ? `<span class="sb-row-chevron" aria-hidden="true">↗</span>` : ""}
+                </div>
+                <div class="player-subline">${escHtml(pl.agent?.name || "")}</div>
+              </div>
+            </div>
+
+            <div class="rank-cell peak">
+              <img src="${escHtml(tierIcon)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+              <span class="rank-name" style="font-size:12px;">${escHtml(rankName)}</span>
+            </div>
+
+            <div class="mono-strong">${escHtml(pl.acs)}</div>
+            <div class="mono-strong">${escHtml(pl.kills)} / ${escHtml(pl.deaths)} / ${escHtml(pl.assists)}</div>
+            <div class="mono-strong">${Number(pl.kd || 0).toFixed(2)}</div>
+            <div class="mono-strong">${escHtml(pl.hs_pct)}%</div>
+            <div class="mono-strong">${escHtml(pl.adr)}</div>
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
+      <section class="sb-team-card">
+        <div class="team-card-header ${escHtml(headerKind)}">
+          <div class="team-header-left">
+            <span class="team-title ${escHtml(headerKind)}">${escHtml(title)}</span>
+          </div>
+          <span class="sub-muted">${escHtml(t("players_count", { count: (players || []).length }))}</span>
+        </div>
+        <div class="sb-grid-head">
+          <span>${escHtml(t("col_player"))}</span>
+          <span>${escHtml(t("col_rank"))}</span>
+          <span>ACS</span>
+          <span>K / D / A</span>
+          <span>K/D</span>
+          <span>HS%</span>
+          <span>ADR</span>
+        </div>
+        <div>${rowsHtml}</div>
+      </section>
+    `;
+  }
+
+  function openMatchModal(match, sourceRegion = "") {
+    const curLang = lang();
+    const I18n = window.AsteriaI18n;
+    const backdrop = document.getElementById("match-modal-backdrop");
+    const modal = document.getElementById("match-detail-modal");
+    const title = document.getElementById("match-modal-title");
+    const body = document.getElementById("match-modal-body");
+    if (!backdrop || !modal || !title || !body) return;
+
+    const mapObj = match.map || {};
+    const sb = match.scoreboard || { layout: "teams", ally_players: [], enemy_players: [] };
+    const isFfa = sb.layout === "ffa" || match.mode_id === "deathmatch";
+    const resTxt = match.result === "W" ? t("win_word") : match.result === "L" ? t("loss_word") : t("draw_word");
+    const qLabel = I18n.localizeMode(match.mode_id, curLang, match.queue, Boolean(match.is_custom));
+    const sLabel = I18n.localizeSeasonLabel(match.season_label, curLang);
+    const scoreText = isFfa ? t("match_modal_kills", { k: match.kills }) : `${match.score_ally} - ${match.score_enemy}`;
+    const rrBadge =
+      match.rr_change !== null && match.rr_change !== undefined
+        ? `<span class="rr-delta ${match.rr_change >= 0 ? "pos" : "neg"}">${match.rr_change > 0 ? `+${match.rr_change}` : match.rr_change} RR</span>`
+        : "";
+
+    title.textContent = `${mapObj.name || "Map"} · ${qLabel}`;
+
+    const boardsHtml = isFfa
+      ? renderScoreboardSection(t("dm_scoreboard_title"), sb.ally_players, "ffa")
+      : `
+        ${renderScoreboardSection(t("ally_team"), sb.ally_players, "ally")}
+        ${renderScoreboardSection(t("enemy_team"), sb.enemy_players, "enemy")}
+      `;
+
+    body.innerHTML = `
+      <div class="match-modal-hero">
+        ${mapObj.splash ? `<img class="hero-bg-img" src="${escHtml(mapObj.splash)}" alt="" onerror="this.style.display='none'" />` : ""}
+        <div class="hero-scrim"></div>
+        <div class="hero-dotmatrix" aria-hidden="true"></div>
+        <div class="hero-content" style="padding:18px 22px;">
+          <div>
+            <div class="hero-meta-pills">
+              <span class="hero-pill">${escHtml(qLabel)}</span>
+              ${sLabel ? `<span class="hero-pill">${escHtml(sLabel)}</span>` : ""}
+              ${match.duration_label ? `<span class="hero-pill">${escHtml(match.duration_label)}</span>` : ""}
+              ${match.started_at ? `<span class="hero-pill">${escHtml(match.started_at)}</span>` : ""}
+            </div>
+            <h3 style="margin:9px 0 0; font-family:var(--font-display); font-size:26px; font-weight:800; color:#fff;">${escHtml(mapObj.name || "Map")}</h3>
+          </div>
+          <div style="display:flex; flex-direction:column; align-items:flex-end; gap:7px;">
+            <div class="tabular-nums" style="font-family:var(--font-display); font-size:28px; font-weight:800; color:#fff;">${escHtml(scoreText)}</div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span class="hero-pill" style="background:${match.result === "W" ? "rgba(52, 211, 153, 0.24)" : "rgba(248, 113, 113, 0.24)"}">${escHtml(resTxt)}</span>
+              ${rrBadge}
+            </div>
+          </div>
+        </div>
+      </div>
+      ${boardsHtml}
+      <div class="sub-muted" style="text-align:center;">${escHtml(t("match_modal_click_tip"))}</div>
+    `;
+
+    body.querySelectorAll(".sb-row").forEach((row) => {
+      const openSbPlayer = () => {
+        const groupList = row.dataset.sbGroup === "enemy" ? sb.enemy_players : sb.ally_players;
+        const pl = groupList?.[Number(row.dataset.sbIdx)];
+        if (isSearchablePlayer(pl)) {
+          openProfileInSearch(`${pl.name.trim()}#${pl.tag.trim()}`, sourceRegion);
+        } else {
+          showSnackbar(t("player_unsearchable"));
+        }
+      };
+      row.addEventListener("click", openSbPlayer);
+      row.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          openSbPlayer();
+        }
+      });
+    });
+
+    backdrop.classList.remove("hidden");
+    modal.classList.remove("hidden");
+    body.scrollTop = 0;
+  }
+
+  function closeMatchModal() {
+    document.getElementById("match-modal-backdrop")?.classList.add("hidden");
+    document.getElementById("match-detail-modal")?.classList.add("hidden");
+  }
+
+  // ==================== NAVIGATION & POLLING ====================
+  function navigateTo(view, opts = {}) {
+    const pushHistory = opts.pushHistory !== false;
+    if (view !== "settings") {
+      STATE.lastNonSettingsView = view;
+    }
+    if (pushHistory && STATE.history[STATE.historyIndex] !== view) {
+      STATE.history = STATE.history.slice(0, STATE.historyIndex + 1);
+      STATE.history.push(view);
+      STATE.historyIndex = STATE.history.length - 1;
+    }
+    STATE.view = view;
+    updateRailAndHeader();
+    if (view === "live") renderLiveView();
+    else if (view === "stats") renderStatsView();
+    else if (view === "search") renderSearchView();
+    else if (view === "settings") renderSettingsView();
+  }
+
+  async function switchDemoScenario(scen) {
+    await saveSettingsPatch({ demo_scenario: scen });
+    try {
+      const data = await apiGet(`/api/live?scenario=${encodeURIComponent(scen)}`);
+      STATE.liveData = data;
+      STATE.liveSignature = JSON.stringify(data);
+      STATE.lastSyncAt = new Date();
+      applyCurrentTheme();
+      updateRailAndHeader();
+      if (STATE.view === "live") renderLiveView();
+    } catch (err) {
+      showSnackbar(err.message);
+    }
+  }
+
+  async function pollLiveOnce() {
+    if (STATE.livePollInFlight) return;
+    STATE.livePollInFlight = true;
+    try {
+      const data = await apiGet("/api/live");
+      STATE.lastSyncAt = new Date();
+      const sig = JSON.stringify(data);
+      if (sig !== STATE.liveSignature) {
+        STATE.liveSignature = sig;
+        STATE.liveData = data;
+        applyCurrentTheme();
+        updateRailAndHeader();
+        if (STATE.view === "live") renderLiveView();
+      } else {
+        const syncEl = document.getElementById("dock-last-sync");
+        if (syncEl) {
+          syncEl.textContent = t("dock_synced_at", { time: formatSyncClock(STATE.lastSyncAt) });
+        }
+      }
+    } catch (_) {
+      // Quietly tolerate transient local fetch hiccup during polling
+    } finally {
+      STATE.livePollInFlight = false;
+    }
+  }
+
+  async function refreshAllData(showToast) {
+    const btn = document.getElementById("btn-refresh");
+    btn?.classList.add("spinning");
+    try {
+      if (showToast) await apiPost("/api/refresh", {});
+      const [boot, live, profile] = await Promise.all([
+        apiGet("/api/bootstrap"),
+        apiGet("/api/live"),
+        apiGet(`/api/profile?mode=${encodeURIComponent(STATE.profileMode)}&act=${encodeURIComponent(STATE.profileAct)}`),
+      ]);
+      STATE.appVersion = boot.app?.version || "1.0.0";
+      STATE.settings = boot.settings;
+      STATE.diagnostics = boot.diagnostics;
+      if (boot.discord_rpc) STATE.discordRpc = boot.discord_rpc;
+      STATE.liveData = live;
+      STATE.liveSignature = JSON.stringify(live);
+      STATE.profileData = profile;
+      STATE.lastSyncAt = new Date();
+      applyCurrentTheme();
+      updateRailAndHeader();
+      navigateTo(STATE.view, { pushHistory: false });
+      if (showToast) showSnackbar(t("toast_refreshed"));
+    } catch (err) {
+      showSnackbar(`Error: ${err.message}`);
+    } finally {
+      btn?.classList.remove("spinning");
+    }
+  }
+
+  function wireGlobalEvents() {
+    wireWindowControls();
+
+    document.getElementById("btn-rail-brand")?.addEventListener("click", () => navigateTo("live"));
+    document.getElementById("btn-nav-back")?.addEventListener("click", goBack);
+    document.getElementById("btn-nav-forward")?.addEventListener("click", goForward);
+
+    document.querySelectorAll("#main-nav .nav-item").forEach((btn) => {
+      btn.addEventListener("click", () => navigateTo(btn.dataset.view));
+    });
+
+    const jumpStats = () => {
+      const vc = document.getElementById("view-container");
+      if (vc) vc.scrollTop = 0;
+      navigateTo("stats");
+    };
+    document.getElementById("rail-player-btn")?.addEventListener("click", jumpStats);
+
+    document.getElementById("btn-refresh")?.addEventListener("click", () => refreshAllData(true));
+
+    document.getElementById("btn-lang-toggle")?.addEventListener("click", async () => {
+      const nextLang = lang() === "en" ? "es" : "en";
+      await saveSettingsPatch({ language: nextLang }, window.AsteriaI18n.t("toast_lang_changed", nextLang));
+      navigateTo(STATE.view, { pushHistory: false });
+    });
+
+    document.getElementById("btn-theme-toggle")?.addEventListener("click", async () => {
+      const nextMode = STATE.settings?.theme_mode === "light" ? "dark" : "light";
+      await saveSettingsPatch({ theme_mode: nextMode }, nextMode === "light" ? t("toast_theme_light") : t("toast_theme_dark"));
+      if (STATE.view === "settings") renderSettingsView();
+    });
+
+    document.getElementById("player-modal-close")?.addEventListener("click", closePlayerModal);
+    document.getElementById("player-modal-backdrop")?.addEventListener("click", closePlayerModal);
+    document.getElementById("match-modal-close")?.addEventListener("click", closeMatchModal);
+    document.getElementById("match-modal-backdrop")?.addEventListener("click", closeMatchModal);
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        closeMatchModal();
+        closePlayerModal();
+      }
+    });
+  }
+
+  async function init() {
+    wireGlobalEvents();
+    await refreshAllData(false);
+    STATE.pollTimer = setInterval(() => {
+      if (STATE.view === "live") pollLiveOnce();
+    }, 5000);
+    STATE.discordStatusTimer = setInterval(() => {
+      if (STATE.view === "settings" && STATE.settingsTab === "discord" && !STATE.settingsQuery.trim()) {
+        pollDiscordRpcStatus();
+      }
+    }, 3000);
+  }
+
+  document.addEventListener("DOMContentLoaded", init);
+})();

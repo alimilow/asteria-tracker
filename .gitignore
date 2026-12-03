@@ -1,0 +1,23 @@
+# Python / Virtualenv
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# PyInstaller build artifacts (publish .exe via GitHub Releases)
+build/
+dist/
+*.manifest
+
+# Local user data & logs
+data/
+*.log
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

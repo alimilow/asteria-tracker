@@ -1,0 +1,361 @@
+/* Core Primitives, Buttons, Inputs, Toggle Switches & Feedback */
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--shell-bg);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow: hidden;
+  transition: background-color var(--dur-med) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+
+button, input, select {
+  font-family: inherit;
+  color: inherit;
+}
+
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+:focus-visible {
+  outline: 2px solid rgba(var(--accent-blue-rgb), 0.72);
+  outline-offset: 2px;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(var(--md-on-surface-rgb), 0.14);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(var(--md-on-surface-rgb), 0.26);
+}
+
+.hidden {
+  display: none !important;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Buttons & Pill Actions */
+.m3-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    transform var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard),
+    opacity var(--dur-fast) var(--ease-standard);
+}
+
+.m3-btn:active {
+  transform: scale(0.98);
+}
+
+.m3-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.m3-btn-filled {
+  background: var(--accent-blue);
+  color: var(--accent-on);
+}
+
+.m3-btn-filled:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.m3-btn-tonal {
+  background: var(--pill-bg);
+  border-color: var(--border-hairline);
+  color: var(--text-primary);
+}
+
+.m3-btn-tonal:hover:not(:disabled) {
+  background: var(--pill-active-bg);
+  border-color: var(--border-subtle);
+}
+
+.m3-btn-outlined {
+  background: transparent;
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.m3-btn-outlined:hover:not(:disabled) {
+  background: var(--hover-surface);
+  border-color: var(--border-strong);
+}
+
+.asteria-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background: var(--icon-box-bg);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
+}
+
+.asteria-pill-btn:hover:not(:disabled) {
+  background: var(--pill-active-bg);
+  border-color: var(--border-subtle);
+}
+
+.asteria-pill-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.asteria-pill-btn.primary {
+  background: var(--accent-blue);
+  border-color: transparent;
+  color: var(--accent-on);
+}
+
+.asteria-pill-btn.primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.m3-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-row);
+  border: 1px solid var(--border-hairline);
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
+}
+
+.m3-icon-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.m3-icon-btn:hover:not(:disabled) {
+  background: var(--hover-surface);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.m3-icon-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.m3-icon-btn.spinning svg {
+  animation: asteriaSpin 680ms linear infinite;
+}
+
+@keyframes asteriaSpin {
+  to { transform: rotate(360deg); }
+}
+
+/* Chips & Cards */
+.m3-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+
+.chip-tonal {
+  background: var(--pill-bg);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-hairline);
+}
+
+.m3-card {
+  background: var(--card-bg);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  transition: background-color var(--dur-med) var(--ease-standard), border-color var(--dur-med) var(--ease-standard);
+}
+
+/* Cobalt Toggle Switch */
+.asteria-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 44px;
+  height: 24px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.asteria-switch.is-disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.asteria-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.asteria-switch-track {
+  position: relative;
+  width: 44px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  background: var(--icon-box-bg);
+  border: 1px solid var(--border-subtle);
+  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
+}
+
+.asteria-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #D4D4DC;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: transform var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard);
+}
+
+html[data-theme="light"] .asteria-switch-track::after {
+  background: #FFFFFF;
+}
+
+.asteria-switch input:checked + .asteria-switch-track {
+  background: var(--accent-blue);
+  border-color: var(--accent-blue);
+}
+
+.asteria-switch input:checked + .asteria-switch-track::after {
+  transform: translateX(20px);
+  background: #FFFFFF;
+}
+
+.asteria-switch input:focus-visible + .asteria-switch-track {
+  box-shadow: 0 0 0 3px rgba(var(--accent-blue-rgb), 0.28);
+}
+
+/* Inputs & Selects */
+.m3-input, .m3-select {
+  height: 38px;
+  padding: 0 13px;
+  border-radius: var(--radius-row);
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-panel);
+  color: var(--text-primary);
+  font-size: 13.5px;
+  outline: none;
+  transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard);
+}
+
+.m3-input::placeholder {
+  color: var(--text-muted);
+}
+
+.m3-input:hover, .m3-select:hover {
+  border-color: var(--border-subtle);
+}
+
+.m3-input:focus, .m3-select:focus {
+  border-color: rgba(var(--accent-blue-rgb), 0.7);
+  box-shadow: 0 0 0 3px rgba(var(--accent-blue-rgb), 0.16);
+  background: var(--card-bg);
+}
+
+.m3-select option {
+  background: var(--card-bg);
+  color: var(--text-primary);
+}
+
+/* Floating Snackbar positioned above the Bottom Telemetry Dock */
+.m3-snackbar {
+  position: fixed;
+  bottom: calc(var(--dock-height) + 16px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 950;
+  padding: 10px 18px;
+  border-radius: var(--radius-pill);
+  background: var(--card-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-tooltip);
+  font-size: 13px;
+  font-weight: 500;
+  animation: snackFadeIn 180ms var(--ease-standard);
+}
+
+@keyframes snackFadeIn {
+  from { opacity: 0; transform: translate(-50%, 8px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+.m3-spinner {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2.5px solid var(--icon-box-bg);
+  border-top-color: var(--accent-blue);
+  animation: asteriaSpin 720ms linear infinite;
+}
