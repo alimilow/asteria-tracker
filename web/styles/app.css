@@ -1605,10 +1605,7 @@ html[data-theme="light"] .badge-leader { color: #B45309; }
 }
 
 .filter-select-act {
-  height: 32px;
-  font-size: 12.5px;
-  padding: 0 10px;
-  min-width: 190px;
+  min-width: 224px;
 }
 
 .filter-busy-pill {
@@ -2327,52 +2324,6 @@ html[data-theme="light"] .badge-leader { color: #B45309; }
   height: 6px;
   border-radius: 50%;
   background: rgba(var(--accent-blue-rgb), 0.55);
-}
-
-.settings-sidebar-profile {
-  margin-top: 10px;
-  padding: 9px 10px;
-  border-radius: 12px;
-  background: var(--card-bg);
-  border: 1px solid var(--border-hairline);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-shrink: 0;
-}
-
-.settings-sidebar-avatar {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  background: var(--icon-box-bg);
-  padding: 4px;
-  object-fit: contain;
-  flex-shrink: 0;
-}
-
-.settings-sidebar-user {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.settings-sidebar-name {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.settings-sidebar-sub {
-  font-size: 11px;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .settings-pane {

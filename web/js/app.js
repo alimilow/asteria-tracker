@@ -163,6 +163,335 @@
     }, 3400);
   }
 
+  // ==================== CUSTOM ASTERIA DROPDOWN SELECT ====================
+  const ASTERIA_SELECT_CHEVRON_SVG =
+    '<svg class="asteria-select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<polyline points="6 9 12 15 18 9"></polyline>' +
+    "</svg>";
+
+  const ASTERIA_SELECT_CHECK_SVG =
+    '<svg class="asteria-select-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<polyline points="20 6 9 17 4 12"></polyline>' +
+    "</svg>";
+
+  let activeSelectMenu = null;
+
+  function closeActiveAsteriaSelect(restoreFocus = false) {
+    if (!activeSelectMenu) return;
+    const { root, trigger, popover, cleanup } = activeSelectMenu;
+    activeSelectMenu = null;
+    if (typeof cleanup === "function") cleanup();
+    root?.classList.remove("is-open");
+    trigger?.setAttribute("aria-expanded", "false");
+    popover?.remove();
+    if (restoreFocus && trigger && document.body.contains(trigger)) {
+      try {
+        trigger.focus();
+      } catch (_) {}
+    }
+  }
+
+  function renderAsteriaSelectHtml({ id = "", className = "", value = "", align = "right", attrs = "", items = [] }) {
+    const normVal = String(value ?? "");
+    const active =
+      items.find((it) => String(it.value).toLowerCase() === normVal.toLowerCase()) ||
+      items[0] ||
+      { value: normVal, label: normVal, meta: "", badge: "" };
+    const encodedItems = escHtml(JSON.stringify(items));
+    const triggerMeta = active.triggerMeta ?? (active.meta && active.badge ? `${active.meta} · ${active.badge}` : active.meta || "");
+
+    return `
+      <div
+        ${id ? `id="${escHtml(id)}"` : ""}
+        class="asteria-select ${escHtml(className)}"
+        data-value="${escHtml(active.value)}"
+        data-align="${escHtml(align)}"
+        data-items="${encodedItems}"
+        ${attrs}
+      >
+        <button type="button" class="asteria-select-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false">
+          <span class="asteria-select-trigger-main">
+            <span class="asteria-select-trigger-label">${escHtml(active.label)}</span>
+            ${triggerMeta ? `<span class="asteria-select-trigger-meta tabular-nums">${escHtml(triggerMeta)}</span>` : ""}
+          </span>
+          ${ASTERIA_SELECT_CHEVRON_SVG}
+        </button>
+      </div>
+    `;
+  }
+
+  function renderRegionSelectHtml(currentRegion) {
+    const curLang = lang();
+    const regionMeta = {
+      auto: curLang === "en" ? "Auto-detect" : "Detectar",
+      latam: "Latinoamérica",
+      na: "North America",
+      br: "Brasil",
+      eu: "Europe",
+      ap: "Asia-Pacific",
+      kr: "Korea",
+    };
+    const items = ["auto", "latam", "na", "br", "eu", "ap", "kr"].map((code) => ({
+      value: code,
+      label: code === "auto" ? t("settings_region_auto") : code.toUpperCase(),
+      meta: regionMeta[code] || "",
+      triggerMeta: "",
+      dividerAfter: code === "auto",
+    }));
+    return renderAsteriaSelectHtml({
+      id: "sel-region",
+      className: "settings-region-select",
+      value: currentRegion || "auto",
+      align: "right",
+      items,
+    });
+  }
+
+  function wireAsteriaSelects(scope) {
+    if (!scope) return;
+    scope.querySelectorAll(".asteria-select").forEach((root) => {
+      if (root.dataset.wired === "1") return;
+      root.dataset.wired = "1";
+
+      let items = [];
+      try {
+        items = JSON.parse(root.getAttribute("data-items") || "[]");
+      } catch (_) {
+        items = [];
+      }
+
+      if (!Object.prototype.hasOwnProperty.call(root, "value")) {
+        Object.defineProperty(root, "value", {
+          configurable: true,
+          get() {
+            return root.getAttribute("data-value") || "";
+          },
+          set(nextVal) {
+            setSelectValue(String(nextVal ?? ""), false);
+          },
+        });
+      }
+
+      const trigger = root.querySelector(".asteria-select-trigger");
+      if (!trigger) return;
+
+      function setSelectValue(nextVal, emitChange) {
+        const match =
+          items.find((it) => String(it.value).toLowerCase() === String(nextVal).toLowerCase()) ||
+          items[0];
+        if (!match) return;
+        const prevVal = root.getAttribute("data-value") || "";
+        root.setAttribute("data-value", String(match.value));
+        const lblEl = trigger.querySelector(".asteria-select-trigger-label");
+        if (lblEl) lblEl.textContent = match.label || "";
+        const nextMeta = match.triggerMeta ?? (match.meta && match.badge ? `${match.meta} · ${match.badge}` : match.meta || "");
+        let metaEl = trigger.querySelector(".asteria-select-trigger-meta");
+        if (nextMeta) {
+          if (!metaEl) {
+            metaEl = document.createElement("span");
+            metaEl.className = "asteria-select-trigger-meta tabular-nums";
+            trigger.querySelector(".asteria-select-trigger-main")?.appendChild(metaEl);
+          }
+          metaEl.textContent = nextMeta;
+        } else if (metaEl) {
+          metaEl.remove();
+        }
+        if (emitChange && prevVal !== String(match.value)) {
+          root.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      }
+
+      function openMenu() {
+        if (activeSelectMenu && activeSelectMenu.root === root) {
+          closeActiveAsteriaSelect(false);
+          return;
+        }
+        closeActiveAsteriaSelect(false);
+
+        const curVal = String(root.getAttribute("data-value") || "").toLowerCase();
+        const popover = document.createElement("div");
+        popover.className = "asteria-select-popover";
+        popover.setAttribute("role", "listbox");
+
+        const optionEls = [];
+        items.forEach((it, idx) => {
+          const isSel = String(it.value).toLowerCase() === curVal;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = `asteria-select-option${isSel ? " is-selected" : ""}`;
+          btn.setAttribute("role", "option");
+          btn.setAttribute("aria-selected", isSel ? "true" : "false");
+          btn.dataset.optIndex = String(idx);
+
+          const badgeCls =
+            it.badgeTone === "win"
+              ? " is-win"
+              : it.badgeTone === "loss"
+              ? " is-loss"
+              : "";
+
+          btn.innerHTML = `
+            <span class="asteria-select-option-left">
+              <span class="asteria-select-option-label">${escHtml(it.label)}</span>
+            </span>
+            <span class="asteria-select-option-right">
+              ${it.meta ? `<span class="asteria-select-option-meta tabular-nums">${escHtml(it.meta)}</span>` : ""}
+              ${it.badge ? `<span class="asteria-select-option-badge tabular-nums${badgeCls}">${escHtml(it.badge)}</span>` : ""}
+              ${ASTERIA_SELECT_CHECK_SVG}
+            </span>
+          `;
+
+          btn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            setSelectValue(it.value, true);
+            closeActiveAsteriaSelect(true);
+          });
+          popover.appendChild(btn);
+          optionEls.push(btn);
+
+          if (it.dividerAfter) {
+            const sep = document.createElement("div");
+            sep.className = "asteria-select-divider";
+            popover.appendChild(sep);
+          }
+        });
+
+        document.body.appendChild(popover);
+
+        // Smart viewport-safe positioning (never clipped by parent cards or edges)
+        const rect = trigger.getBoundingClientRect();
+        const align = root.getAttribute("data-align") || "right";
+        const minW = Math.max(Math.ceil(rect.width), 200);
+        popover.style.minWidth = `${minW}px`;
+
+        const popRect = popover.getBoundingClientRect();
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const gap = 6;
+        const margin = 12;
+
+        const spaceBelow = vh - rect.bottom - margin;
+        const spaceAbove = rect.top - margin;
+        const openAbove = spaceBelow < Math.min(popRect.height, 220) && spaceAbove > spaceBelow;
+
+        if (openAbove) {
+          popover.classList.add("is-above");
+          const topPos = Math.max(margin, rect.top - popRect.height - gap);
+          popover.style.top = `${Math.round(topPos)}px`;
+        } else {
+          const topPos = Math.min(vh - popRect.height - margin, rect.bottom + gap);
+          popover.style.top = `${Math.max(margin, Math.round(topPos))}px`;
+        }
+
+        let leftPos = align === "right" ? rect.right - popRect.width : rect.left;
+        leftPos = Math.max(margin, Math.min(vw - popRect.width - margin, leftPos));
+        popover.style.left = `${Math.round(leftPos)}px`;
+
+        root.classList.add("is-open");
+        trigger.setAttribute("aria-expanded", "true");
+        requestAnimationFrame(() => {
+          popover.classList.add("is-visible");
+        });
+
+        let focusIdx = Math.max(
+          0,
+          items.findIndex((it) => String(it.value).toLowerCase() === curVal)
+        );
+        const scrollOptionIntoPopover = (optEl) => {
+          if (!optEl) return;
+          const top = optEl.offsetTop;
+          const bottom = top + optEl.offsetHeight;
+          if (top < popover.scrollTop) {
+            popover.scrollTop = Math.max(0, top - 4);
+          } else if (bottom > popover.scrollTop + popover.clientHeight) {
+            popover.scrollTop = bottom - popover.clientHeight + 4;
+          }
+        };
+        const setFocus = (nextIdx) => {
+          if (!optionEls.length) return;
+          focusIdx = (nextIdx + optionEls.length) % optionEls.length;
+          optionEls.forEach((b, i) => b.classList.toggle("is-focused", i === focusIdx));
+          scrollOptionIntoPopover(optionEls[focusIdx]);
+        };
+        if (optionEls[focusIdx]) {
+          scrollOptionIntoPopover(optionEls[focusIdx]);
+        }
+
+        const onOutsideDown = (ev) => {
+          if (popover.contains(ev.target) || root.contains(ev.target)) return;
+          closeActiveAsteriaSelect(false);
+        };
+        const onKeyDown = (ev) => {
+          if (ev.key === "Escape") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            closeActiveAsteriaSelect(true);
+          } else if (ev.key === "ArrowDown") {
+            ev.preventDefault();
+            setFocus(focusIdx + 1);
+          } else if (ev.key === "ArrowUp") {
+            ev.preventDefault();
+            setFocus(focusIdx - 1);
+          } else if (ev.key === "Home") {
+            ev.preventDefault();
+            setFocus(0);
+          } else if (ev.key === "End") {
+            ev.preventDefault();
+            setFocus(optionEls.length - 1);
+          } else if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            const chosen = items[focusIdx];
+            if (chosen) setSelectValue(chosen.value, true);
+            closeActiveAsteriaSelect(true);
+          } else if (ev.key === "Tab") {
+            closeActiveAsteriaSelect(false);
+          }
+        };
+        const onScrollOrResize = (ev) => {
+          if (ev && ev.target && (ev.target === popover || popover.contains(ev.target))) return;
+          closeActiveAsteriaSelect(false);
+        };
+
+        window.addEventListener("mousedown", onOutsideDown, true);
+        window.addEventListener("keydown", onKeyDown, true);
+        window.addEventListener("resize", onScrollOrResize);
+        const scrollBindRaf = requestAnimationFrame(() => {
+          if (activeSelectMenu && activeSelectMenu.popover === popover) {
+            window.addEventListener("scroll", onScrollOrResize, true);
+          }
+        });
+
+        activeSelectMenu = {
+          root,
+          trigger,
+          popover,
+          cleanup: () => {
+            cancelAnimationFrame(scrollBindRaf);
+            window.removeEventListener("mousedown", onOutsideDown, true);
+            window.removeEventListener("keydown", onKeyDown, true);
+            window.removeEventListener("resize", onScrollOrResize);
+            window.removeEventListener("scroll", onScrollOrResize, true);
+          },
+        };
+      }
+
+      trigger.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openMenu();
+      });
+
+      trigger.addEventListener("keydown", (ev) => {
+        if (ev.key === "ArrowDown" || ev.key === "ArrowUp" || ev.key === "Enter" || ev.key === " ") {
+          if (!activeSelectMenu || activeSelectMenu.root !== root) {
+            ev.preventDefault();
+            openMenu();
+          }
+        }
+      });
+    });
+  }
+
   async function apiGet(url) {
     const res = await fetch(url, { cache: "no-store" });
     const data = await res.json().catch(() => ({}));
@@ -2049,18 +2378,31 @@
     const totalAllActsWr = totalAllActsGames > 0 ? ((totalAllActsWins / totalAllActsGames) * 100).toFixed(1) : "0";
     const winChar = t("win_letter");
     const lossChar = t("loss_letter");
-    const allActsText =
-      totalAllActsGames > 0
-        ? `${t("all_acts")} · ${totalAllActsWins}${winChar}-${totalAllActsLosses}${lossChar} (${totalAllActsWr}%)`
-        : t("all_acts");
-
-    const actOptionsHtml = [
-      `<option value="all" ${filters.act === "all" ? "selected" : ""}>${escHtml(allActsText)}</option>`,
-      ...acts.map(
-        (a) =>
-          `<option value="${escHtml(a.id)}" ${String(filters.act).toLowerCase() === String(a.id).toLowerCase() ? "selected" : ""}>${escHtml(I18n.localizeSeasonLabel(a.label, curLang))} · ${escHtml(a.wins)}${winChar}-${escHtml(a.losses)}${lossChar} (${escHtml(a.winrate)}%)</option>`
-      ),
-    ].join("");
+    const actSelectItems = [
+      {
+        value: "all",
+        label: t("all_acts"),
+        meta: totalAllActsGames > 0 ? `${totalAllActsWins}${winChar}-${totalAllActsLosses}${lossChar}` : "",
+        badge: totalAllActsGames > 0 ? `${totalAllActsWr}%` : "",
+        badgeTone: totalAllActsGames > 0 ? (Number(totalAllActsWr) >= 50 ? "win" : "loss") : "",
+        dividerAfter: acts.length > 0,
+      },
+      ...acts.map((a) => ({
+        value: String(a.id),
+        label: I18n.localizeSeasonLabel(a.label, curLang),
+        meta: `${a.wins}${winChar}-${a.losses}${lossChar}`,
+        badge: `${a.winrate}%`,
+        badgeTone: Number(a.winrate) >= 50 ? "win" : "loss",
+      })),
+    ];
+    const actSelectHtml = renderAsteriaSelectHtml({
+      id: `act-select-${idPrefix}`,
+      className: "filter-select-act",
+      value: filters.act || "all",
+      align: "left",
+      attrs: `data-filter-prefix="${escHtml(idPrefix)}"`,
+      items: actSelectItems,
+    });
 
     const selectedActTier = r.selected_act_tier || r.current_tier;
     const selectedActIcon = selectedActTier?.small_icon || selectedActTier?.large_icon || "";
@@ -2175,10 +2517,8 @@
           ${modeChipsHtml}
         </div>
         <div class="filter-group">
-          <label class="filter-label" for="act-select-${escHtml(idPrefix)}">${escHtml(t("filter_act"))}</label>
-          <select id="act-select-${escHtml(idPrefix)}" class="m3-select filter-select-act" data-filter-prefix="${escHtml(idPrefix)}">
-            ${actOptionsHtml}
-          </select>
+          <span class="filter-label">${escHtml(t("filter_act"))}</span>
+          ${actSelectHtml}
           ${isBusy ? `<span class="filter-busy-pill">${escHtml(t("filter_updating"))}</span>` : ""}
         </div>
       </section>
@@ -2379,6 +2719,7 @@
       });
     });
 
+    wireAsteriaSelects(container);
     const actSelect = container.querySelector(`.filter-select-act[data-filter-prefix="${idPrefix}"]`);
     actSelect?.addEventListener("change", (e) => {
       const nextAct = e.target.value || "latest";
@@ -2734,11 +3075,7 @@
                   </div>
                 </div>
                 <div class="settings-item-right">
-                  <select id="sel-region" class="m3-select" style="height:34px; min-width:130px;">
-                    ${["auto", "latam", "na", "br", "eu", "ap", "kr"]
-                      .map((r) => `<option value="${r}" ${s.region === r ? "selected" : ""}>${r === "auto" ? escHtml(t("settings_region_auto")) : r.toUpperCase()}</option>`)
-                      .join("")}
-                  </select>
+                  ${renderRegionSelectHtml(s.region)}
                 </div>
               </div>
 
@@ -3248,11 +3585,7 @@
                   </div>
                 </div>
                 <div class="settings-item-right">
-                  <select id="sel-region" class="m3-select" style="height:34px; min-width:130px;">
-                    ${["auto", "latam", "na", "br", "eu", "ap", "kr"]
-                      .map((r) => `<option value="${r}" ${s.region === r ? "selected" : ""}>${r === "auto" ? escHtml(t("settings_region_auto")) : r.toUpperCase()}</option>`)
-                      .join("")}
-                  </select>
+                  ${renderRegionSelectHtml(s.region)}
                 </div>
               </div>
 
@@ -3944,6 +4277,7 @@
       pollOverlayStatus();
     }
 
+    wireAsteriaSelects(pane);
     pane.querySelector("#sel-region")?.addEventListener("change", async (e) => {
       await saveSettingsPatch({ region: e.target.value || "auto" }, t("toast_settings_saved"));
       await refreshAllData(false);
@@ -4013,17 +4347,9 @@
 
   function renderSettingsView() {
     if (STATE.hotkeyRecording) stopHotkeyRecording(true);
+    closeActiveAsteriaSelect(false);
     const container = document.getElementById("view-container");
     container.classList.add("is-settings-view");
-    const s = STATE.settings || {};
-    const curLang = lang();
-    const I18n = window.AsteriaI18n;
-    const profile = STATE.profileData;
-    const pName = profile?.player?.name || s.player_riot_id || "Asteria";
-    const pSub = profile?.player?.tag
-      ? `#${profile.player.tag}`
-      : (profile?.rank?.current_tier ? I18n.localizeRankName(profile.rank.current_tier.name, curLang) : "Valorant");
-    const pIcon = profile?.rank?.current_tier?.small_icon || profile?.rank?.current_tier?.large_icon || FALLBACK_ICON_DATA;
 
     const groups = [
       {
@@ -4096,19 +4422,6 @@
           <div class="settings-nav-scroll">
             ${navHtml}
           </div>
-
-          <div class="settings-sidebar-profile">
-            <img class="settings-sidebar-avatar" src="${escHtml(pIcon)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
-            <div class="settings-sidebar-user">
-              <span class="settings-sidebar-name">${escHtml(pName)}</span>
-              <span class="settings-sidebar-sub">${escHtml(pSub)}</span>
-            </div>
-            <button id="btn-settings-jump-stats" class="dock-icon-btn" type="button" title="${escHtml(t("nav_stats"))}" aria-label="${escHtml(t("nav_stats"))}">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M9 18l6-6-6-6"></path>
-              </svg>
-            </button>
-          </div>
         </aside>
 
         <section class="settings-pane" id="settings-pane-content">
@@ -4122,6 +4435,7 @@
 
     container.querySelectorAll("[data-settings-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        closeActiveAsteriaSelect(false);
         STATE.settingsTab = btn.dataset.settingsTab || "account";
         STATE.settingsQuery = "";
         const searchInp = document.getElementById("settings-search-input");
@@ -4147,10 +4461,6 @@
         pane.innerHTML = renderSettingsPaneMarkup();
         wireSettingsPaneEvents(pane);
       }
-    });
-
-    document.getElementById("btn-settings-jump-stats")?.addEventListener("click", () => {
-      navigateTo("stats");
     });
   }
 
@@ -4458,6 +4768,7 @@
   // ==================== NAVIGATION & POLLING ====================
   function navigateTo(view, opts = {}) {
     if (STATE.hotkeyRecording) stopHotkeyRecording(true);
+    closeActiveAsteriaSelect(false);
     const pushHistory = opts.pushHistory !== false;
     if (view !== "settings") {
       STATE.lastNonSettingsView = view;
