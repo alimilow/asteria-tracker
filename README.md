@@ -1,6 +1,31 @@
-# Asteria Tracker
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/asteria-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/asteria-logo-light.svg" />
+    <img alt="Asteria Tracker logo" src="docs/images/asteria-logo-dark.svg" width="112" height="112" />
+  </picture>
 
-A standalone desktop companion and live match tracker for **Valorant**, built with **Python + Edge WebView2 (`pywebview`) + Vanilla HTML/CSS/JS**. Designed with a clean **Framed Dark / Light** interface, official rank/agent/map artwork, live lobby and match detection, an external in-game overlay, Discord Rich Presence, and built-in GitHub auto-updates.
+  <h1>Asteria Tracker</h1>
+
+  <p>
+    A standalone desktop companion and live match tracker for <strong>Valorant</strong>, built with
+    <strong>Python + Edge WebView2 (<code>pywebview</code>) + Vanilla HTML/CSS/JS</strong>.
+    Designed with a clean <strong>Framed Dark / Light</strong> interface, official rank/agent/map artwork,
+    live lobby and match detection, an external in-game overlay, Discord Rich Presence, and built-in GitHub auto-updates.
+  </p>
+</div>
+
+<p align="center">
+  <img src="docs/images/preview-live-match.png" alt="Asteria Tracker — Live Match View" width="100%" />
+</p>
+
+## Preview
+
+### My Stats & Analytics
+![Asteria Tracker — My Stats & Analytics](docs/images/preview-my-stats.png)
+
+### External In-Game Overlay (Match Board)
+![Asteria Tracker — External In-Game Overlay](docs/images/preview-overlay-board.png)
 
 ## Features
 
