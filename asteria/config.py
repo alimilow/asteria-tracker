@@ -10,6 +10,13 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from .overlay_manager import (
+    DEFAULT_BOARD_WIDTH,
+    DEFAULT_COMPACT_WIDTH,
+    clamp_overlay_width,
+    normalize_hotkey,
+)
+
 _LOCK = threading.RLock()
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -22,6 +29,16 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "reveal_hidden_names": True,
     "discord_rpc_enabled": False,
     "discord_rpc_show_rank_score": True,
+    "overlay_enabled": False,
+    "overlay_mode": "compact",
+    "overlay_hotkey": "alt+x",
+    "overlay_position": "top-right",
+    "overlay_opacity": 88,
+    "overlay_only_when_focused": True,
+    "overlay_auto_show_in_match": True,
+    "overlay_compact_width": DEFAULT_COMPACT_WIDTH,
+    "overlay_board_width": DEFAULT_BOARD_WIDTH,
+    "auto_check_updates": True,
     "region": "auto",
     "henrik_api_key": "",
     "player_riot_id": "",
@@ -38,6 +55,9 @@ VALID_REGIONS = {"auto", "latam", "na", "br", "eu", "ap", "kr"}
 VALID_THEME_MODES = {"dark", "light"}
 VALID_DEMO_MODES = {"auto", "demo", "live_only"}
 VALID_DEMO_SCENARIOS = {"ingame", "deathmatch", "pregame", "menus"}
+VALID_OVERLAY_MODES = {"compact", "board"}
+VALID_OVERLAY_HOTKEYS = {"alt+x", "alt+z", "ctrl+shift+o", "f9"}
+VALID_OVERLAY_POSITIONS = {"top-left", "top-right", "center"}
 
 
 def get_resource_root() -> Path:
@@ -86,12 +106,29 @@ def _sanitize_settings(raw: dict[str, Any]) -> dict[str, Any]:
         merged["demo_mode"] = "auto"
     if merged["demo_scenario"] not in VALID_DEMO_SCENARIOS:
         merged["demo_scenario"] = "ingame"
+    if merged["overlay_mode"] not in VALID_OVERLAY_MODES:
+        merged["overlay_mode"] = "compact"
+    merged["overlay_hotkey"] = normalize_hotkey(merged.get("overlay_hotkey"), fallback="alt+x")
+    if merged["overlay_position"] not in VALID_OVERLAY_POSITIONS:
+        merged["overlay_position"] = "top-right"
 
     merged["dynamic_rank_color"] = False
     merged["riot_sync_enabled"] = True
     merged["reveal_hidden_names"] = bool(merged.get("reveal_hidden_names", True))
     merged["discord_rpc_enabled"] = bool(merged.get("discord_rpc_enabled", False))
     merged["discord_rpc_show_rank_score"] = bool(merged.get("discord_rpc_show_rank_score", True))
+    merged["overlay_enabled"] = bool(merged.get("overlay_enabled", False))
+    merged["overlay_only_when_focused"] = bool(merged.get("overlay_only_when_focused", True))
+    merged["overlay_auto_show_in_match"] = bool(merged.get("overlay_auto_show_in_match", True))
+    merged["auto_check_updates"] = bool(merged.get("auto_check_updates", True))
+
+    try:
+        ov_opacity = int(merged.get("overlay_opacity", 88))
+    except (TypeError, ValueError):
+        ov_opacity = 88
+    merged["overlay_opacity"] = max(50, min(100, ov_opacity))
+    merged["overlay_compact_width"] = clamp_overlay_width("compact", merged.get("overlay_compact_width"))
+    merged["overlay_board_width"] = clamp_overlay_width("board", merged.get("overlay_board_width"))
 
     seed = str(merged.get("seed_color") or "#9A82DB").strip()
     if not (seed.startswith("#") and len(seed) in (4, 7)):

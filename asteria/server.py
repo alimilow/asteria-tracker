@@ -18,11 +18,32 @@ from .demo_data import get_demo_live, get_demo_profile, get_demo_search_player
 from .discord_rpc import DiscordRPCManager
 from .henrik_client import HenrikApiError, HenrikClient
 from .icon_gen import ensure_assets_icons
+from .overlay_manager import OverlayManager
 from .riot_client import RiotLocalClient
+from .updater import UpdateManager
+
+
+_OVERLAY_SETTING_KEYS = {
+    "overlay_enabled",
+    "overlay_mode",
+    "overlay_hotkey",
+    "overlay_position",
+    "overlay_opacity",
+    "overlay_only_when_focused",
+    "overlay_auto_show_in_match",
+    "overlay_compact_width",
+    "overlay_board_width",
+    "language",
+    "color_scheme",
+    "seed_color",
+    "demo_scenario",
+    "demo_rank_tier",
+    "reveal_hidden_names",
+}
 
 
 class AsteriaBackend:
-    """Coordinates configuration, Valorant assets, read-only Riot sync, HenrikDev, Discord RPC, and demo fallback."""
+    """Coordinates configuration, Valorant assets, read-only Riot sync, HenrikDev, Discord RPC, Overlay, and demo fallback."""
 
     def __init__(
         self,
@@ -31,6 +52,9 @@ class AsteriaBackend:
         *,
         start_discord_rpc: bool = False,
         discord_presence_factory: Any = None,
+        start_overlay: bool = False,
+        overlay_win32_adapter: Any = None,
+        updater: UpdateManager | None = None,
     ) -> None:
         self.root_dir = get_resource_root()
         self.web_dir = Path(web_dir) if web_dir else (self.root_dir / "web")
@@ -48,23 +72,82 @@ class AsteriaBackend:
             is_valorant_running=lambda: self.riot.is_valorant_running(),
             presence_factory=discord_presence_factory,
         )
+        accent_color = (
+            str(init_settings.get("seed_color") or "#5B8CFF")
+            if init_settings.get("color_scheme") == "accent"
+            else "#5B8CFF"
+        )
+        self.overlay = OverlayManager(
+            enabled=bool(init_settings.get("overlay_enabled", False)),
+            mode=str(init_settings.get("overlay_mode", "compact")),
+            hotkey=str(init_settings.get("overlay_hotkey", "alt+x")),
+            position=str(init_settings.get("overlay_position", "top-right")),
+            opacity=int(init_settings.get("overlay_opacity", 88)),
+            only_when_focused=bool(init_settings.get("overlay_only_when_focused", True)),
+            auto_show_in_match=bool(init_settings.get("overlay_auto_show_in_match", True)),
+            compact_width=int(init_settings.get("overlay_compact_width", 364)),
+            board_width=int(init_settings.get("overlay_board_width", 784)),
+            language=str(init_settings.get("language", "es")),
+            accent_color=accent_color,
+            live_poller=self._poll_real_live_for_rpc,
+            preview_provider=self._build_overlay_preview_live,
+            on_size_changed=self._persist_overlay_size,
+            win32_adapter=overlay_win32_adapter,
+        )
+        self.updater = updater or UpdateManager(
+            auto_check=bool(init_settings.get("auto_check_updates", True)),
+        )
         if start_discord_rpc and init_settings.get("discord_rpc_enabled", False):
             self.discord_rpc.start()
+        if start_overlay:
+            self.overlay.start()
+
+    def _persist_overlay_size(self, mode: str, width: int) -> None:
+        key = "overlay_board_width" if mode == "board" else "overlay_compact_width"
+        update_settings({key: int(width)}, self.settings_path)
 
     def _poll_real_live_for_rpc(self) -> dict[str, Any] | None:
-        """Read-only Riot Client state poll used by Discord RPC when UI is on another tab."""
+        """Read-only Riot Client state poll shared by Discord RPC and In-Game Overlay."""
         settings = load_settings(self.settings_path)
         return self.riot.get_live_match(settings)
 
+    def _build_overlay_preview_live(self) -> dict[str, Any]:
+        """Provide Preview Mode demo match payload for live Overlay previewing."""
+        settings = load_settings(self.settings_path)
+        self.assets.ensure_loaded()
+        scenario = str(settings.get("demo_scenario") or "ingame")
+        demo_tier = int(settings.get("demo_rank_tier", 26))
+        reveal_hidden = bool(settings.get("reveal_hidden_names", True))
+        return get_demo_live(scenario, demo_tier, self.assets, reveal_hidden_names=reveal_hidden)
+
     def start_background_services(self) -> None:
-        """Start optional background integrations (e.g. Discord RPC if enabled in settings)."""
+        """Start optional background integrations (Discord RPC, In-Game Overlay, and GitHub Auto-Updater)."""
         settings = load_settings(self.settings_path)
         if settings.get("discord_rpc_enabled", False):
             self.discord_rpc.start()
+        self.overlay.start()
+        self.updater.start_background_check(delay_seconds=3.5)
 
     def shutdown(self) -> None:
-        """Cleanly stop background services and close Discord IPC."""
+        """Cleanly stop background services, unregister overlay hotkey, and close Discord IPC."""
+        self.updater.stop()
+        self.overlay.shutdown()
         self.discord_rpc.stop()
+
+    def get_update_status(self) -> dict[str, Any]:
+        return self.updater.get_status()
+
+    def check_for_updates(self, *, async_run: bool = True) -> dict[str, Any]:
+        return self.updater.check_for_updates(async_run=async_run, silent=False)
+
+    def download_update(self, *, async_run: bool = True) -> dict[str, Any]:
+        return self.updater.download_update(async_run=async_run)
+
+    def install_update(self) -> dict[str, Any]:
+        return self.updater.install_and_restart()
+
+    def open_release_page(self) -> bool:
+        return self.updater.open_release_page()
 
     def get_discord_rpc_status(self) -> dict[str, Any]:
         return self.discord_rpc.get_status()
@@ -75,6 +158,26 @@ class AsteriaBackend:
             "discord_rpc_show_rank_score": bool(show_rank_score),
         })
 
+    def get_overlay_status(self) -> dict[str, Any]:
+        return self.overlay.get_status()
+
+    def get_overlay_snapshot(self, *, preview_override: bool = False) -> dict[str, Any]:
+        snap = self.overlay.build_snapshot()
+        if preview_override and not snap.get("live"):
+            snap["preview"] = True
+            snap["preview_data"] = True
+            snap["live"] = self._build_overlay_preview_live()
+        return snap
+
+    def set_overlay_preview(self, active: bool) -> dict[str, Any]:
+        return self.overlay.set_preview(bool(active))
+
+    def toggle_overlay_preview(self) -> dict[str, Any]:
+        return self.overlay.toggle_preview()
+
+    def set_overlay_recording(self, recording: bool) -> dict[str, Any]:
+        return self.overlay.set_hotkey_recording(bool(recording))
+
     def get_bootstrap(self) -> dict[str, Any]:
         self.assets.ensure_loaded()
         settings = load_settings(self.settings_path)
@@ -83,6 +186,8 @@ class AsteriaBackend:
             "settings": settings,
             "diagnostics": self.riot.get_diagnostics(settings),
             "discord_rpc": self.get_discord_rpc_status(),
+            "overlay": self.get_overlay_status(),
+            "update": self.get_update_status(),
             "rank_tiers": self.assets.get_all_representative_tiers(),
         }
 
@@ -98,6 +203,7 @@ class AsteriaBackend:
 
         live = self.riot.get_live_match(settings)
         self.discord_rpc.update_from_live(live)
+        self.overlay.update_from_live(live)
         if live and (
             live.get("state") in ("INGAME", "PREGAME")
             or (live.get("state") == "MENUS" and scenario_override is None)
@@ -190,10 +296,33 @@ class AsteriaBackend:
                 show_rank_score=bool(updated.get("discord_rpc_show_rank_score", True)),
                 wait_timeout=0.35,
             )
+        if patch and any(k in _OVERLAY_SETTING_KEYS for k in patch):
+            accent_color = (
+                str(updated.get("seed_color") or "#5B8CFF")
+                if updated.get("color_scheme") == "accent"
+                else "#5B8CFF"
+            )
+            self.overlay.configure(
+                enabled=bool(updated.get("overlay_enabled", False)),
+                mode=str(updated.get("overlay_mode", "compact")),
+                hotkey=str(updated.get("overlay_hotkey", "alt+x")),
+                position=str(updated.get("overlay_position", "top-right")),
+                opacity=int(updated.get("overlay_opacity", 88)),
+                only_when_focused=bool(updated.get("overlay_only_when_focused", True)),
+                auto_show_in_match=bool(updated.get("overlay_auto_show_in_match", True)),
+                compact_width=int(updated.get("overlay_compact_width", 364)),
+                board_width=int(updated.get("overlay_board_width", 784)),
+                language=str(updated.get("language", "es")),
+                accent_color=accent_color,
+            )
+        if patch and "auto_check_updates" in patch:
+            self.updater.configure(auto_check=bool(updated.get("auto_check_updates", True)))
         return {
             "settings": updated,
             "diagnostics": self.riot.get_diagnostics(updated),
             "discord_rpc": self.get_discord_rpc_status(),
+            "overlay": self.get_overlay_status(),
+            "update": self.get_update_status(),
         }
 
     def refresh_caches(self) -> dict[str, Any]:
@@ -307,6 +436,13 @@ class AsteriaServer:
                         self._send_json(backend.riot.get_diagnostics(settings))
                     elif path == "/api/discord-rpc":
                         self._send_json(backend.get_discord_rpc_status())
+                    elif path == "/api/overlay":
+                        self._send_json(backend.get_overlay_status())
+                    elif path == "/api/update":
+                        self._send_json(backend.get_update_status())
+                    elif path == "/api/overlay/snapshot":
+                        prev_flag = (qs.get("preview") or ["0"])[0] in ("1", "true", "yes")
+                        self._send_json(backend.get_overlay_snapshot(preview_override=prev_flag))
                     elif not path.startswith("/api/"):
                         self._serve_static(path)
                     else:
@@ -322,6 +458,25 @@ class AsteriaServer:
                     body = self._read_json_body()
                     if path == "/api/settings":
                         self._send_json(backend.save_settings(body))
+                    elif path == "/api/overlay/preview":
+                        if "active" in body:
+                            st = backend.set_overlay_preview(bool(body.get("active")))
+                        else:
+                            st = backend.toggle_overlay_preview()
+                        self._send_json({"overlay": st})
+                    elif path == "/api/overlay/recording":
+                        st = backend.set_overlay_recording(bool(body.get("recording", False)))
+                        self._send_json({"overlay": st})
+                    elif path == "/api/update/check":
+                        st = backend.check_for_updates(async_run=True)
+                        self._send_json({"update": st})
+                    elif path == "/api/update/download":
+                        st = backend.download_update(async_run=True)
+                        self._send_json({"update": st})
+                    elif path == "/api/update/install":
+                        self._send_json(backend.install_update())
+                    elif path == "/api/update/open-release":
+                        self._send_json({"ok": backend.open_release_page()})
                     elif path == "/api/test-henrik":
                         ok, msg = backend.henrik.test_key(str(body.get("api_key") or ""))
                         self._send_json({"ok": ok, "message": msg})

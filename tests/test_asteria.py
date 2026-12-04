@@ -6,6 +6,8 @@ import base64
 import json
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import urllib.request
 from pathlib import Path
@@ -2196,6 +2198,901 @@ class TestDiscordRichPresence(unittest.TestCase):
                 rr_trend=[], rr_by_match={}, match_details=[sk_detail], assets=assets, mode="custom", act="all",
             )
             self.assertEqual(len(prof_cust["matches"]), 1)
+
+
+class _FakeWin32Adapter:
+    """Deterministic Win32 adapter stub for headless/CI testing of OverlayManager."""
+
+    def __init__(self, screen: tuple[int, int] = (1920, 1080), dpi_scale: float = 1.0) -> None:
+        self.available = True
+        self.screen = screen
+        self.dpi_scale = dpi_scale
+        self.valorant_focused = False
+        self.calls: list[tuple[str, Any]] = []
+        self.registered_hotkeys: list[tuple[int, int, int]] = []
+        self.unregistered_hotkeys: list[int] = []
+        self._msg_queue: list[tuple[int, Any]] = []
+        self._msg_event = threading.Event()
+        self._tid = 4242
+
+    def get_current_thread_id(self) -> int:
+        return self._tid
+
+    def get_screen_size(self) -> tuple[int, int]:
+        return self.screen
+
+    def get_dpi_scale(self, hwnd: int) -> float:
+        return self.dpi_scale
+
+    def find_window_by_title(self, title: str) -> int:
+        return 0
+
+    def apply_overlay_styles(
+        self,
+        hwnd: int,
+        opacity_pct: int,
+        *,
+        interactive: bool = False,
+        use_colorkey: bool = True,
+    ) -> bool:
+        self.calls.append(("apply_styles", (hwnd, opacity_pct, use_colorkey, interactive)))
+        return True
+
+    def set_opacity(self, hwnd: int, opacity_pct: int, *, use_colorkey: bool = True) -> bool:
+        self.calls.append(("set_opacity", (hwnd, opacity_pct, use_colorkey)))
+        return True
+
+    def set_geometry_and_visibility(
+        self, hwnd: int, x: int, y: int, width: int, height: int, *, visible: bool
+    ) -> bool:
+        self.last_rect = (int(x), int(y), int(width), int(height))
+        self.calls.append(("set_geom", (hwnd, x, y, width, height, visible)))
+        return True
+
+    def set_bounds_topmost(self, hwnd: int, x: int, y: int, width: int, height: int) -> bool:
+        self.last_rect = (int(x), int(y), int(width), int(height))
+        self.calls.append(("set_bounds", (hwnd, x, y, width, height)))
+        return True
+
+    def get_window_rect(self, hwnd: int) -> tuple[int, int, int, int] | None:
+        return getattr(self, "last_rect", None)
+
+    def get_cursor_pos(self) -> tuple[int, int] | None:
+        return None
+
+    def hide_window(self, hwnd: int) -> bool:
+        self.calls.append(("hide", hwnd))
+        return True
+
+    def is_valorant_focused(self) -> bool:
+        return self.valorant_focused
+
+    def register_hotkey(self, hotkey_id: int, modifiers: int, vk_code: int) -> bool:
+        self.registered_hotkeys.append((hotkey_id, modifiers, vk_code))
+        return True
+
+    def unregister_hotkey(self, hotkey_id: int) -> bool:
+        self.unregistered_hotkeys.append(hotkey_id)
+        return True
+
+    def init_thread_message_queue(self) -> None:
+        return
+
+    def get_message(self) -> tuple[int, Any]:
+        while not self._msg_queue:
+            self._msg_event.wait(timeout=0.05)
+            self._msg_event.clear()
+        return self._msg_queue.pop(0)
+
+    def post_thread_message(self, thread_id: int, message: int, wparam: int = 0, lparam: int = 0) -> bool:
+        from asteria.overlay_manager import WM_QUIT
+
+        class _Msg:
+            pass
+
+        m = _Msg()
+        m.message = message
+        m.wParam = wparam
+        m.lParam = lparam
+        ret = 0 if message == WM_QUIT else 1
+        self._msg_queue.append((ret, m))
+        self._msg_event.set()
+        return True
+
+
+class TestInGameOverlay(unittest.TestCase):
+    def test_overlay_config_persistence_and_sanitization(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "settings.json"
+            defaults = load_settings(sp)
+            self.assertFalse(defaults["overlay_enabled"])
+            self.assertEqual(defaults["overlay_mode"], "compact")
+            self.assertEqual(defaults["overlay_hotkey"], "alt+x")
+            self.assertEqual(defaults["overlay_position"], "top-right")
+            self.assertEqual(defaults["overlay_opacity"], 88)
+            self.assertTrue(defaults["overlay_only_when_focused"])
+            self.assertTrue(defaults["overlay_auto_show_in_match"])
+
+            saved = update_settings(
+                {
+                    "overlay_enabled": True,
+                    "overlay_mode": "board",
+                    "overlay_hotkey": "ctrl+shift+o",
+                    "overlay_position": "top-left",
+                    "overlay_opacity": 140,
+                    "overlay_only_when_focused": False,
+                    "overlay_auto_show_in_match": False,
+                },
+                sp,
+            )
+            self.assertTrue(saved["overlay_enabled"])
+            self.assertEqual(saved["overlay_mode"], "board")
+            self.assertEqual(saved["overlay_hotkey"], "ctrl+shift+o")
+            self.assertEqual(saved["overlay_position"], "top-left")
+            self.assertEqual(saved["overlay_opacity"], 100)
+            self.assertFalse(saved["overlay_only_when_focused"])
+            self.assertFalse(saved["overlay_auto_show_in_match"])
+
+            sanitized = update_settings(
+                {
+                    "overlay_mode": "invalid",
+                    "overlay_hotkey": "win+r",
+                    "overlay_position": "bottom",
+                    "overlay_opacity": 12,
+                },
+                sp,
+            )
+            self.assertEqual(sanitized["overlay_mode"], "compact")
+            self.assertEqual(sanitized["overlay_hotkey"], "alt+x")
+            self.assertEqual(sanitized["overlay_position"], "top-right")
+            self.assertEqual(sanitized["overlay_opacity"], 50)
+
+    def test_overlay_geometry_valorant_focus_and_win32_flags(self) -> None:
+        from asteria.overlay_manager import (
+            OVERLAY_EX_STYLE_FLAGS,
+            WS_EX_LAYERED,
+            WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST,
+            WS_EX_TRANSPARENT,
+            compute_overlay_geometry,
+            is_valorant_window,
+        )
+
+        # All 5 required Vanguard-safe non-intrusive Win32 flags must be present
+        for flag in (WS_EX_TOPMOST, WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW):
+            self.assertEqual(OVERLAY_EX_STYLE_FLAGS & flag, flag)
+
+        # Passive foreground window matching
+        self.assertTrue(is_valorant_window("VALORANT  ", "UnrealWindow"))
+        self.assertTrue(is_valorant_window("VALORANT", "SomeClass"))
+        self.assertFalse(is_valorant_window("VALORANT Tracker - Google Chrome", "Chrome_WidgetWin_1"))
+        self.assertFalse(is_valorant_window("Asteria Tracker", "WindowsForms10.Window.8.app.0"))
+
+        # Geometry math across Compact HUD and Match Board
+        x_tr, y_tr, w_tr, h_tr = compute_overlay_geometry("compact", "top-right", 1920, 1080, dpi_scale=1.0, content_height=320)
+        self.assertEqual((x_tr, y_tr, w_tr, h_tr), (1920 - 364 - 18, 18, 364, 320))
+
+        x_tl, y_tl, w_tl, h_tl = compute_overlay_geometry("compact", "top-left", 1920, 1080, dpi_scale=1.0, content_height=320)
+        self.assertEqual((x_tl, y_tl, w_tl, h_tl), (18, 18, 364, 320))
+
+        x_bd, y_bd, w_bd, h_bd = compute_overlay_geometry("board", "top-right", 1920, 1080, dpi_scale=1.0, content_height=480)
+        self.assertEqual((x_bd, y_bd, w_bd, h_bd), ((1920 - 784) // 2, (1080 - 480) // 2, 784, 480))
+
+        # High-DPI clamp keeps window safely inside 1280x720
+        x_sm, y_sm, w_sm, h_sm = compute_overlay_geometry("board", "center", 1280, 720, dpi_scale=1.5, content_height=600)
+        self.assertGreaterEqual(x_sm, 0)
+        self.assertGreaterEqual(y_sm, 0)
+        self.assertLessEqual(x_sm + w_sm, 1280)
+        self.assertLessEqual(y_sm + h_sm, 720)
+
+    def test_overlay_auto_visibility_hotkey_preview_diffing_and_shutdown(self) -> None:
+        from asteria.overlay_manager import HOTKEY_ID, OverlayManager
+
+        fake_win32 = _FakeWin32Adapter(screen=(1920, 1080), dpi_scale=1.0)
+        eval_scripts: list[str] = []
+        destroyed: list[bool] = []
+        forbidden_calls: list[str] = []
+
+        class _FakeHandle:
+            def ToInt64(self) -> int:
+                return 0x12345
+
+        class _FakeNative:
+            Handle = _FakeHandle()
+            ShowInTaskbar = True
+            TopMost = False
+            InvokeRequired = False
+
+        class _FakeOverlayWindow:
+            title = "Asteria Overlay"
+            native = _FakeNative()
+
+            def evaluate_js(self, script: str) -> None:
+                eval_scripts.append(script)
+
+            def show(self) -> None:
+                forbidden_calls.append("show")
+
+            def move(self, x: int, y: int) -> None:
+                forbidden_calls.append("move")
+
+            def resize(self, w: int, h: int) -> None:
+                forbidden_calls.append("resize")
+
+            def destroy(self) -> None:
+                destroyed.append(True)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = AssetsService(cache_dir=tmp)
+            demo_match = get_demo_live("ingame", 24, assets)
+
+            mgr = OverlayManager(
+                enabled=False,
+                mode="compact",
+                hotkey="alt+x",
+                position="top-right",
+                opacity=88,
+                only_when_focused=True,
+                auto_show_in_match=True,
+                preview_provider=lambda: demo_match,
+                win32_adapter=fake_win32,
+            )
+            fake_win = _FakeOverlayWindow()
+            mgr.attach_window(fake_win)
+            mgr._on_window_loaded()
+
+            # 1. Disabled -> hidden, never uses pywebview show()/move()/resize()
+            self.assertFalse(mgr.get_status()["visible"])
+            self.assertEqual(mgr.get_status()["status"], "disabled")
+            self.assertEqual(forbidden_calls, [])
+
+            # 2. Preview Overlay shows immediately using Preview Mode data even when disabled & unfocused
+            st_prev = mgr.set_preview(True)
+            self.assertTrue(st_prev["visible"])
+            self.assertTrue(st_prev["preview"])
+            self.assertEqual(st_prev["status"], "preview")
+            self.assertGreaterEqual(len(eval_scripts), 1)
+            self.assertIn("Corrode", eval_scripts[-1])
+
+            # Changing opacity & position updates Win32 immediately
+            mgr.configure(opacity=72, position="top-left")
+            self.assertTrue(any(c[0] == "set_opacity" and c[1][1] == 72 for c in fake_win32.calls))
+            last_geom = [c[1] for c in fake_win32.calls if c[0] == "set_geom"][-1]
+            self.assertEqual(last_geom[1], 18)  # top-left x == 18
+
+            # Hotkey press closes Preview cleanly
+            mgr.toggle_hotkey()
+            self.assertFalse(mgr.get_status()["preview"])
+            self.assertFalse(mgr.get_status()["visible"])
+
+            # 3. Enable overlay + auto-show during live match gated on Valorant focus
+            mgr.configure(enabled=True, only_when_focused=True, auto_show_in_match=True)
+            live_ingame = {**demo_match, "source": "riot_local", "state": "INGAME"}
+            mgr.update_from_live(live_ingame)
+            self.assertFalse(mgr.get_status()["visible"])  # Valorant not focused yet
+
+            # Valorant gains focus -> auto-shows!
+            fake_win32.valorant_focused = True
+            mgr._monitor_step_once()
+            self.assertTrue(mgr.get_status()["visible"])
+            self.assertEqual(mgr.get_status()["status"], "active")
+
+            # Identical live update must NOT re-evaluate JS (DOM diffing)
+            eval_count_before = len(eval_scripts)
+            mgr.update_from_live(live_ingame)
+            self.assertEqual(len(eval_scripts), eval_count_before)
+
+            # Pressing hotkey hides overlay during match; pressing again restores it
+            mgr.toggle_hotkey()
+            self.assertFalse(mgr.get_status()["visible"])
+            mgr.toggle_hotkey()
+            self.assertTrue(mgr.get_status()["visible"])
+
+            # Returning to MENUS auto-hides overlay
+            mgr.update_from_live({**demo_match, "source": "riot_local", "state": "MENUS"})
+            self.assertFalse(mgr.get_status()["visible"])
+
+            # Entering PREGAME auto-shows again
+            mgr.update_from_live({**demo_match, "source": "riot_local", "state": "PREGAME"})
+            self.assertTrue(mgr.get_status()["visible"])
+
+            # Valorant loses focus -> immediately hides
+            fake_win32.valorant_focused = False
+            mgr._monitor_step_once()
+            self.assertFalse(mgr.get_status()["visible"])
+
+            # 4. Shutdown unregisters hotkey and destroys overlay window cleanly
+            mgr.start()
+            time.sleep(0.08)
+            self.assertTrue(any(h[0] == HOTKEY_ID for h in fake_win32.registered_hotkeys))
+            mgr.shutdown()
+            self.assertIn(HOTKEY_ID, fake_win32.unregistered_hotkeys)
+            self.assertEqual(destroyed, [True])
+            self.assertEqual(forbidden_calls, [])
+
+    def test_overlay_server_endpoints_and_window_api_integration(self) -> None:
+        from main import WindowApi
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "settings.json"
+            fake_win32 = _FakeWin32Adapter()
+            backend = AsteriaBackend(settings_path=sp, overlay_win32_adapter=fake_win32)
+            server = AsteriaServer(backend=backend, port=0)
+            server.start()
+            try:
+                with patch.object(backend.riot, "read_lockfile", return_value=None):
+                    for path in ("/overlay.html", "/styles/overlay.css", "/js/overlay.js"):
+                        with urllib.request.urlopen(f"{server.base_url}{path}", timeout=8) as r:
+                            self.assertEqual(r.status, 200)
+                            body = r.read().decode("utf-8")
+                            self.assertTrue(len(body) > 40)
+                            if path.endswith(".css"):
+                                self.assertNotIn("backdrop-filter:", body)
+                                self.assertNotIn("@keyframes", body)
+
+                    with urllib.request.urlopen(f"{server.base_url}/api/bootstrap", timeout=8) as r:
+                        boot = json.loads(r.read().decode("utf-8"))
+                        self.assertEqual(boot["overlay"]["status"], "disabled")
+
+                    with urllib.request.urlopen(f"{server.base_url}/api/overlay/snapshot?preview=1", timeout=8) as r:
+                        snap = json.loads(r.read().decode("utf-8"))
+                        self.assertTrue(snap["preview"])
+                        self.assertIsNotNone(snap["live"])
+                        self.assertEqual(snap["live"]["map"]["name"], "Corrode")
+
+                    api = WindowApi(backend=backend)
+                    res = api.set_overlay_settings(
+                        {"overlay_enabled": True, "overlay_mode": "board", "overlay_hotkey": "f9", "overlay_opacity": 80}
+                    )
+                    self.assertTrue(res["settings"]["overlay_enabled"])
+                    self.assertEqual(res["overlay"]["mode"], "board")
+                    self.assertEqual(res["overlay"]["hotkey_label"], "F9")
+                    self.assertEqual(res["overlay"]["opacity"], 80)
+
+                    prev_res = api.set_overlay_preview(True)
+                    self.assertTrue(prev_res["overlay"]["preview"])
+                    self.assertTrue(prev_res["overlay"]["visible"])
+                    api.set_overlay_preview(False)
+                    self.assertFalse(api.get_overlay_status()["preview"])
+            finally:
+                server.stop()
+
+    def test_custom_hotkey_parser_recording_pause_and_persistence(self) -> None:
+        from asteria.overlay_manager import (
+            HOTKEY_ID,
+            MOD_ALT,
+            MOD_CONTROL,
+            MOD_NOREPEAT,
+            MOD_SHIFT,
+            OverlayManager,
+            format_hotkey_label,
+            is_valid_hotkey,
+            parse_hotkey,
+        )
+        from main import WindowApi
+
+        # 1. Valid custom combos & canonical ordering
+        p_csv = parse_hotkey("shift+ctrl+v")
+        self.assertEqual(p_csv, ("ctrl+shift+v", MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x56, "Ctrl + Shift + V"))
+        self.assertEqual(parse_hotkey("f8"), ("f8", MOD_NOREPEAT, 0x77, "F8"))
+        self.assertEqual(parse_hotkey("insert"), ("insert", MOD_NOREPEAT, 0x2D, "Insert"))
+        self.assertEqual(parse_hotkey("num0"), ("num0", MOD_NOREPEAT, 0x60, "Num 0"))
+        self.assertEqual(parse_hotkey("alt+num+"), ("alt+num+", MOD_ALT | MOD_NOREPEAT, 0x6B, "Alt + Num +"))
+        self.assertEqual(parse_hotkey("ctrl+tab"), ("ctrl+tab", MOD_CONTROL | MOD_NOREPEAT, 0x09, "Ctrl + Tab"))
+        self.assertEqual(format_hotkey_label("ctrl+alt+backquote"), "Ctrl + Alt + `")
+
+        # 2. Unsafe / OS-reserved / bare typing keys are rejected cleanly
+        for bad in ("x", "w", "space", "tab", "alt+f4", "alt+tab", "ctrl+alt+delete", "win+r", "ctrl+alt", "a+b", ""):
+            self.assertFalse(is_valid_hotkey(bad), msg=f"Expected invalid: {bad}")
+
+        # 3. Persistence of arbitrary valid custom hotkeys
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "settings.json"
+            saved = update_settings({"overlay_hotkey": "Shift+Alt+Q"}, sp)
+            self.assertEqual(saved["overlay_hotkey"], "alt+shift+q")
+            reloaded = load_settings(sp)
+            self.assertEqual(reloaded["overlay_hotkey"], "alt+shift+q")
+
+            # 4. Recording mode suspends active RegisterHotKey and rebinds cleanly on save
+            fake_win32 = _FakeWin32Adapter()
+            mgr = OverlayManager(enabled=True, hotkey="alt+x", win32_adapter=fake_win32)
+            mgr.start()
+            try:
+                time.sleep(0.08)
+                self.assertEqual(len(fake_win32.registered_hotkeys), 1)
+                self.assertEqual(fake_win32.registered_hotkeys[-1][2], 0x58)  # 'X'
+
+                # Enter recording -> unregisters active hotkey so pressing old combo doesn't trigger overlay
+                st_rec = mgr.set_hotkey_recording(True)
+                self.assertTrue(st_rec["recording_hotkey"])
+                time.sleep(0.08)
+                self.assertIn(HOTKEY_ID, fake_win32.unregistered_hotkeys)
+                self.assertFalse(mgr.get_status()["hotkey_registered"])
+
+                # Apply recorded custom shortcut -> resumes & registers new VK code
+                mgr.configure(hotkey="ctrl+shift+v")
+                time.sleep(0.08)
+                st_after = mgr.get_status()
+                self.assertFalse(st_after["recording_hotkey"])
+                self.assertTrue(st_after["hotkey_registered"])
+                self.assertEqual(st_after["hotkey"], "ctrl+shift+v")
+                self.assertEqual(st_after["hotkey_label"], "Ctrl + Shift + V")
+                self.assertEqual(fake_win32.registered_hotkeys[-1], (HOTKEY_ID, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x56))
+            finally:
+                mgr.shutdown()
+
+            # 5. WindowApi & backend recording endpoint roundtrip
+            backend = AsteriaBackend(settings_path=sp, overlay_win32_adapter=_FakeWin32Adapter())
+            api = WindowApi(backend=backend)
+            try:
+                r1 = api.set_overlay_recording(True)
+                self.assertTrue(r1["overlay"]["recording_hotkey"])
+                r2 = api.set_overlay_settings({"overlay_hotkey": "f8"})
+                self.assertEqual(r2["settings"]["overlay_hotkey"], "f8")
+                self.assertEqual(r2["overlay"]["hotkey_label"], "F8")
+                self.assertFalse(r2["overlay"]["recording_hotkey"])
+            finally:
+                backend.shutdown()
+
+    def test_main_window_8way_resize_math_and_api(self) -> None:
+        from asteria.window_resize import Win32WindowResizer, compute_resized_rect
+        from main import MAIN_MIN_HEIGHT, MAIN_MIN_WIDTH, WindowApi
+
+        # 1. Pure 8-way rect math with min-size clamp & anchored opposite edges
+        start = (200, 100, 1200, 800)
+        # Bottom-right expand
+        self.assertEqual(
+            compute_resized_rect(start, "se", 120, 60, min_w=860, min_h=560),
+            (200, 100, 1320, 860),
+        )
+        # Top-left shrink clamped to min_size -> opposite right (1400) & bottom (900) stay rock-steady
+        nx, ny, nw, nh = compute_resized_rect(start, "nw", 600, 500, min_w=860, min_h=560)
+        self.assertEqual((nw, nh), (860, 560))
+        self.assertEqual(nx + nw, 200 + 1200)
+        self.assertEqual(ny + nh, 100 + 800)
+        # Pure west drag expands left while right edge stays fixed
+        wx, wy, ww, wh = compute_resized_rect(start, "w", -150, 40, min_w=860, min_h=560)
+        self.assertEqual((wx, wy, ww, wh), (50, 100, 1350, 800))
+
+        # 2. WindowApi resize bridge with fake Win32 resizer
+        applied: list[tuple[int, int, int, int, int]] = []
+
+        class _FakeResizer(Win32WindowResizer):
+            def __init__(self) -> None:
+                super().__init__()
+                self.available = True
+                self.rect = (100, 100, 1200, 800)
+
+            def get_window_rect(self, hwnd: int):
+                return self.rect
+
+            def get_cursor_pos(self):
+                return None
+
+            def get_dpi_scale(self, hwnd: int) -> float:
+                return 1.25
+
+            def set_window_rect(self, hwnd: int, x: int, y: int, width: int, height: int) -> bool:
+                self.rect = (x, y, width, height)
+                applied.append((hwnd, x, y, width, height))
+                return True
+
+        class _FakeHandle:
+            def ToInt64(self) -> int:
+                return 0xCAFE
+
+        class _FakeNative:
+            Handle = _FakeHandle()
+
+        class _FakeMainWin:
+            native = _FakeNative()
+            events = None
+
+            def maximize(self) -> None:
+                return
+
+            def restore(self) -> None:
+                return
+
+        resizer = _FakeResizer()
+        api = WindowApi(backend=None, resizer=resizer)
+        api.attach(_FakeMainWin())
+
+        beg = api.begin_resize("se")
+        self.assertTrue(beg["ok"])
+        self.assertEqual(beg["dpi_scale"], 1.25)
+        self.assertTrue(api.update_resize(80, 40))  # 100px x 50px physical delta at 1.25x DPI
+        self.assertEqual(applied[-1], (0xCAFE, 100, 100, 1300, 850))
+
+        # Clamped to min_size scaled by 1.25x DPI
+        self.assertTrue(api.update_resize(-1000, -1000))
+        self.assertEqual(applied[-1][3], int(round(MAIN_MIN_WIDTH * 1.25)))
+        self.assertEqual(applied[-1][4], int(round(MAIN_MIN_HEIGHT * 1.25)))
+        self.assertTrue(api.end_resize())
+
+        # Maximized window refuses resize
+        api.toggle_maximize()
+        self.assertFalse(api.begin_resize("se")["ok"])
+
+    def test_overlay_lobby_to_match_auto_resize_and_corner_resize(self) -> None:
+        from asteria.overlay_manager import (
+            DEFAULT_BOARD_WIDTH,
+            DEFAULT_COMPACT_WIDTH,
+            OverlayManager,
+        )
+
+        fake_win32 = _FakeWin32Adapter(screen=(1920, 1080), dpi_scale=1.0)
+        persisted_sizes: list[tuple[str, int]] = []
+        eval_calls: list[dict[str, Any]] = []
+
+        class _FakeHandle:
+            def ToInt64(self) -> int:
+                return 0x55AA
+
+        class _FakeNative:
+            Handle = _FakeHandle()
+            InvokeRequired = False
+            Visible = False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = AssetsService(cache_dir=tmp)
+            demo_menus_1p = get_demo_live("menus", 22, assets)
+            demo_menus_1p["source"] = "riot_local"
+            demo_menus_1p["lobby_players"] = demo_menus_1p["lobby_players"][:1]
+            demo_menus_1p["ally_team"] = demo_menus_1p["lobby_players"][:1]
+
+            demo_ingame_5p = get_demo_live("ingame", 24, assets)
+            demo_ingame_5p["source"] = "riot_local"
+
+            demo_dm = get_demo_live("deathmatch", 24, assets)
+            demo_dm["source"] = "riot_local"
+
+            mgr: OverlayManager
+
+            class _FakeOverlayWindow:
+                title = "Asteria Overlay"
+                native = _FakeNative()
+
+                def evaluate_js(self, script: str) -> None:
+                    # Simulate worst-case old race: JS reports new DOM height DURING evaluate_js!
+                    prefix = "window.__asteriaOverlayPush && window.__asteriaOverlayPush("
+                    if prefix in script:
+                        payload = json.loads(script.split(prefix, 1)[1].rsplit(");", 1)[0])
+                        eval_calls.append(payload)
+                        live = payload.get("live") or {}
+                        st = str(live.get("state") or "OFFLINE").upper()
+                        if st == "MENUS":
+                            mgr.report_content_height(152)
+                        elif str((live.get("mode_meta") or {}).get("layout") or "") == "ffa":
+                            mgr.report_content_height(468)
+                        elif st == "INGAME":
+                            mgr.report_content_height(342)
+
+                def destroy(self) -> None:
+                    return
+
+            mgr = OverlayManager(
+                enabled=True,
+                mode="compact",
+                position="top-right",
+                opacity=90,
+                only_when_focused=True,
+                auto_show_in_match=False,
+                preview_provider=lambda: demo_ingame_5p,
+                on_size_changed=lambda m, w: persisted_sizes.append((m, w)),
+                win32_adapter=fake_win32,
+            )
+            fake_win = _FakeOverlayWindow()
+            mgr.attach_window(fake_win)
+            mgr._on_window_loaded()
+
+            # 1. Open overlay in Lobby (MENUS, 1 player) while Valorant is focused
+            fake_win32.valorant_focused = True
+            mgr._monitor_step_once()
+            mgr.update_from_live(demo_menus_1p)
+            mgr.toggle_hotkey()  # Manually open overlay while sitting in Lobby
+            self.assertTrue(mgr.get_status()["visible"])
+            self.assertFalse(mgr.get_status()["interactive"])  # Strictly click-through over Valorant
+            lobby_geom = [c[1] for c in fake_win32.calls if c[0] == "set_geom"][-1]
+            self.assertEqual(lobby_geom[4], 152)
+
+            # 2. Transition Lobby -> In-Game 5v5 Match while overlay stays open: MUST grow to 342px!
+            mgr.update_from_live(demo_ingame_5p)
+            match_geom = [c[1] for c in fake_win32.calls if c[0] == "set_geom"][-1]
+            self.assertTrue(match_geom[5])
+            self.assertEqual(match_geom[4], 342)
+            self.assertGreater(match_geom[4], lobby_geom[4] + 120)
+
+            # 3. Transition In-Game -> Deathmatch FFA: MUST expand further to 468px!
+            mgr.update_from_live(demo_dm)
+            dm_geom = [c[1] for c in fake_win32.calls if c[0] == "set_geom"][-1]
+            self.assertEqual(dm_geom[4], 468)
+
+            # 4. Transition Deathmatch -> Lobby (MENUS 1 player): MUST shrink back to 152px!
+            mgr.update_from_live(demo_menus_1p)
+            back_geom = [c[1] for c in fake_win32.calls if c[0] == "set_geom"][-1]
+            self.assertEqual(back_geom[4], 152)
+
+            # 5. Cannot resize while Valorant is focused (Vanguard click-through protection)
+            self.assertFalse(mgr.begin_resize("sw")["ok"])
+
+            # 6. Leave Valorant focus and enter Preview Mode -> unlocks corner resize (interactive=True)
+            fake_win32.valorant_focused = False
+            mgr._monitor_step_once()
+            st_prev = mgr.set_preview(True)
+            self.assertTrue(st_prev["interactive"])
+            last_style = [c[1] for c in fake_win32.calls if c[0] == "apply_styles"][-1]
+            self.assertTrue(last_style[3])  # interactive=True -> WS_EX_TRANSPARENT cleared outside Valorant
+
+            # Drag bottom-left ('sw') corner left by -90px to enlarge top-right overlay
+            beg = mgr.begin_resize("sw")
+            self.assertTrue(beg["ok"])
+            start_right = fake_win32.last_rect[0] + fake_win32.last_rect[2]
+            upd = mgr.update_resize(-90, 60)
+            self.assertTrue(upd["ok"])
+            self.assertGreater(upd["width"], DEFAULT_COMPACT_WIDTH)
+            self.assertGreater(upd["scale"], 1.0)
+            # Opposite right edge stayed anchored while dragging 'sw'
+            self.assertEqual(fake_win32.last_rect[0] + fake_win32.last_rect[2], start_right)
+
+            end_res = mgr.end_resize()
+            self.assertTrue(end_res["ok"])
+            self.assertEqual(persisted_sizes[-1], ("compact", end_res["width"]))
+
+            # 7. Returning focus to Valorant immediately restores strict click-through (interactive=False)
+            fake_win32.valorant_focused = True
+            mgr._monitor_step_once()
+            self.assertFalse(mgr.get_status()["interactive"])
+            last_style_in_game = [c[1] for c in fake_win32.calls if c[0] == "apply_styles"][-1]
+            self.assertFalse(last_style_in_game[3])  # WS_EX_TRANSPARENT strictly re-applied
+
+            # 8. Persisted overlay sizes sanitize bounds in settings.json
+            sp = Path(tmp) / "settings.json"
+            saved_sizes = update_settings({"overlay_compact_width": 9999, "overlay_board_width": 100}, sp)
+            self.assertEqual(saved_sizes["overlay_compact_width"], 560)
+            self.assertEqual(saved_sizes["overlay_board_width"], 580)
+            reset_st = mgr.reset_size("compact")
+            self.assertEqual(reset_st["compact_width"], DEFAULT_COMPACT_WIDTH)
+            self.assertEqual(reset_st["board_width"], DEFAULT_BOARD_WIDTH)
+
+
+class TestGitHubAutoUpdater(unittest.TestCase):
+    def test_semver_url_allowlist_env_sanitization_and_script(self) -> None:
+        from asteria.updater import (
+            build_windows_update_script,
+            extract_sha256_digest,
+            is_allowed_download_url,
+            is_newer_version,
+            sanitize_child_env,
+            select_release_exe_asset,
+        )
+
+        self.assertTrue(is_newer_version("v1.1.0", "1.0.0"))
+        self.assertTrue(is_newer_version("v1.10.0", "1.2.9"))
+        self.assertTrue(is_newer_version("1.0.0", "1.0.0-beta.1"))
+        self.assertFalse(is_newer_version("1.0.0", "1.0.0"))
+        self.assertFalse(is_newer_version("v1.0.0-rc.1", "1.0.0"))
+        self.assertFalse(is_newer_version("0.9.9", "1.0.0"))
+
+        self.assertTrue(is_allowed_download_url("https://github.com/alimilow/asteria-tracker/releases/download/v1.1.0/AsteriaTracker.exe"))
+        self.assertTrue(is_allowed_download_url("https://objects.githubusercontent.com/github-production-release-asset/123"))
+        self.assertFalse(is_allowed_download_url("http://github.com/alimilow/asteria-tracker/releases/download/v1.1.0/AsteriaTracker.exe"))
+        self.assertFalse(is_allowed_download_url("https://evil.example.com/AsteriaTracker.exe"))
+
+        sha_sample = "a" * 64
+        asset = select_release_exe_asset([
+            {"name": "notes.txt", "browser_download_url": "https://github.com/a/b/notes.txt"},
+            {"name": "AsteriaTracker.exe", "size": 1024, "digest": f"sha256:{sha_sample}", "browser_download_url": "https://github.com/a/b/AsteriaTracker.exe"},
+        ])
+        self.assertIsNotNone(asset)
+        self.assertEqual(extract_sha256_digest(asset), sha_sample)
+
+        cleaned = sanitize_child_env({
+            "PATH": "C:\\Windows",
+            "_PYI_APPLICATION_HOME_DIR": "C:\\Temp\\_MEI123",
+            "_PYI_ARCHIVE_FILE": "C:\\AsteriaTracker.exe",
+            "_MEIPASS2": "C:\\Temp\\_MEI123",
+            "APPDATA": "C:\\Users\\Test\\AppData\\Roaming",
+        })
+        self.assertIn("PATH", cleaned)
+        self.assertIn("APPDATA", cleaned)
+        self.assertNotIn("_PYI_APPLICATION_HOME_DIR", cleaned)
+        self.assertNotIn("_PYI_ARCHIVE_FILE", cleaned)
+        self.assertNotIn("_MEIPASS2", cleaned)
+
+        script = build_windows_update_script(Path("C:/Apps/AsteriaTracker.exe"), Path("C:/Temp/staged.exe"), parent_pid=1234)
+        self.assertIn("TARGET_PID=1234", script)
+        self.assertIn("fail_restore", script)
+        self.assertIn('start "" "%TARGET%"', script)
+
+    def test_updater_check_download_verify_and_install_lifecycle(self) -> None:
+        import hashlib
+        from asteria.updater import UpdateManager
+
+        exe_bytes = b"MZ" + (b"\x90" * 4094)
+        good_sha = hashlib.sha256(exe_bytes).hexdigest()
+
+        class _FakeStreamResp:
+            def __init__(self, status_code: int, *, json_data=None, chunks=None, url: str = "", headers=None) -> None:
+                self.status_code = status_code
+                self._json = json_data
+                self._chunks = chunks or []
+                self.url = url
+                self.headers = headers or {}
+
+            def json(self):
+                return self._json
+
+            def iter_content(self, chunk_size: int = 65536):
+                for ch in self._chunks:
+                    yield ch
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        class _FakeHttpSession:
+            def __init__(self, release_payload: dict[str, Any], payload_bytes: bytes) -> None:
+                self.release_payload = release_payload
+                self.payload_bytes = payload_bytes
+
+            def get(self, url: str, **kwargs):
+                if "api.github.com" in url:
+                    return _FakeStreamResp(200, json_data=self.release_payload, url=url)
+                mid = len(self.payload_bytes) // 2
+                return _FakeStreamResp(
+                    200,
+                    chunks=[self.payload_bytes[:mid], self.payload_bytes[mid:]],
+                    url="https://objects.githubusercontent.com/asteria-release",
+                    headers={"Content-Length": str(len(self.payload_bytes))},
+                )
+
+        release_json = {
+            "tag_name": "v1.2.0",
+            "name": "Asteria Tracker v1.2.0",
+            "body": "- In-Game Overlay\n- Corner Resize\n- GitHub Auto-Updater",
+            "html_url": "https://github.com/alimilow/asteria-tracker/releases/tag/v1.2.0",
+            "published_at": "2026-12-03T18:00:00Z",
+            "draft": False,
+            "prerelease": False,
+            "assets": [
+                {
+                    "name": "AsteriaTracker.exe",
+                    "size": len(exe_bytes),
+                    "digest": f"sha256:{good_sha}",
+                    "browser_download_url": "https://github.com/alimilow/asteria-tracker/releases/download/v1.2.0/AsteriaTracker.exe",
+                }
+            ],
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            upd_dir = Path(tmp) / "updates"
+            fake_exe = Path(tmp) / "AsteriaTracker.exe"
+            fake_exe.write_bytes(b"MZOLD")
+
+            # 1. Valid check -> download -> SHA-256 verified -> frozen self-replace script launched
+            exit_called = threading.Event()
+            sess_ok = _FakeHttpSession(release_json, exe_bytes)
+            mgr = UpdateManager(
+                current_version="1.0.0",
+                updates_dir=upd_dir,
+                is_frozen=True,
+                current_executable=fake_exe,
+                http_session=sess_ok,
+                on_request_exit=exit_called.set,
+                min_valid_exe_bytes=128,
+            )
+
+            st_check = mgr.check_for_updates(async_run=False)
+            self.assertEqual(st_check["status"], "available")
+            self.assertTrue(st_check["update_available"])
+            self.assertEqual(st_check["latest_version"], "1.2.0")
+            self.assertEqual(st_check["asset_sha256"], good_sha)
+
+            st_dl = mgr.download_update(async_run=False)
+            self.assertEqual(st_dl["status"], "ready")
+            self.assertEqual(st_dl["progress_pct"], 100)
+            staged = Path(st_dl["staged_path"])
+            self.assertTrue(staged.is_file())
+            self.assertEqual(staged.read_bytes(), exe_bytes)
+
+            with patch("asteria.updater.subprocess.Popen") as mock_popen:
+                res_inst = mgr.install_and_restart()
+            self.assertTrue(res_inst["ok"])
+            self.assertEqual(res_inst["mode"], "self_replace")
+            self.assertEqual(res_inst["update"]["status"], "installing")
+            mock_popen.assert_called_once()
+            popen_kwargs = mock_popen.call_args.kwargs
+            self.assertFalse(any(k.startswith(("_PYI_", "_MEIPASS")) for k in popen_kwargs["env"]))
+            self.assertTrue((upd_dir / "apply_update.cmd").is_file())
+            self.assertTrue(exit_called.wait(timeout=1.5))
+
+            # 2. Tampered SHA-256 must be rejected and cleaned up
+            bad_sess = _FakeHttpSession(release_json, b"MZ" + (b"\x41" * 4094))
+            mgr_bad = UpdateManager(
+                current_version="1.0.0",
+                updates_dir=upd_dir / "bad",
+                is_frozen=True,
+                current_executable=fake_exe,
+                http_session=bad_sess,
+                min_valid_exe_bytes=128,
+            )
+            mgr_bad.check_for_updates(async_run=False)
+            st_bad = mgr_bad.download_update(async_run=False)
+            self.assertEqual(st_bad["status"], "error")
+            self.assertIn("SHA-256", st_bad["error"])
+            self.assertFalse((upd_dir / "bad" / "AsteriaTracker-1.2.0.exe").exists())
+
+            # 3. Non-MZ payload (e.g. HTML error page) rejected immediately
+            html_sess = _FakeHttpSession(release_json, b"<html>not an exe</html>" + b" " * 4073)
+            mgr_html = UpdateManager(
+                current_version="1.0.0",
+                updates_dir=upd_dir / "html",
+                is_frozen=True,
+                current_executable=fake_exe,
+                http_session=html_sess,
+                min_valid_exe_bytes=128,
+            )
+            mgr_html.check_for_updates(async_run=False)
+            st_html = mgr_html.download_update(async_run=False)
+            self.assertEqual(st_html["status"], "error")
+
+            # 4. Source mode NEVER overwrites python.exe
+            mgr_src = UpdateManager(
+                current_version="1.0.0",
+                updates_dir=upd_dir / "src",
+                is_frozen=False,
+                http_session=sess_ok,
+                min_valid_exe_bytes=128,
+            )
+            mgr_src.check_for_updates(async_run=False)
+            mgr_src.download_update(async_run=False)
+            with patch("asteria.updater.subprocess.Popen") as mock_exp:
+                res_src = mgr_src.install_and_restart()
+            self.assertTrue(res_src["ok"])
+            self.assertEqual(res_src["mode"], "source_open_folder")
+            self.assertFalse(res_src["update"]["can_self_update"])
+            mock_exp.assert_called_once()
+
+            # 5. Cleanup removes leftover artifacts cleanly
+            mgr.cleanup_old_artifacts()
+            self.assertFalse((upd_dir / "apply_update.cmd").exists())
+
+    def test_updater_server_endpoints_and_config_persistence(self) -> None:
+        from asteria.updater import UpdateManager
+        from main import WindowApi
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "settings.json"
+            self.assertTrue(load_settings(sp)["auto_check_updates"])
+            saved = update_settings({"auto_check_updates": False}, sp)
+            self.assertFalse(saved["auto_check_updates"])
+
+            upd = UpdateManager(current_version="1.0.0", auto_check=False, updates_dir=Path(tmp) / "upd", is_frozen=False)
+            backend = AsteriaBackend(settings_path=sp, overlay_win32_adapter=_FakeWin32Adapter(), updater=upd)
+            server = AsteriaServer(backend=backend, port=0)
+            server.start()
+            try:
+                with patch.object(backend.riot, "read_lockfile", return_value=None):
+                    with urllib.request.urlopen(f"{server.base_url}/api/bootstrap", timeout=8) as r:
+                        boot = json.loads(r.read().decode("utf-8"))
+                        self.assertIn("update", boot)
+                        self.assertEqual(boot["update"]["status"], "idle")
+
+                    with urllib.request.urlopen(f"{server.base_url}/api/update", timeout=8) as r:
+                        st = json.loads(r.read().decode("utf-8"))
+                        self.assertEqual(st["current_version"], "1.0.0")
+
+                    api = WindowApi(backend=backend)
+                    self.assertEqual(api.get_update_status()["current_version"], "1.0.0")
+                    res = backend.save_settings({"auto_check_updates": True})
+                    self.assertTrue(res["settings"]["auto_check_updates"])
+                    self.assertTrue(res["update"]["auto_check_updates"])
+            finally:
+                server.stop()
 
 
 if __name__ == "__main__":

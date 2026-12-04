@@ -156,6 +156,22 @@
       </div>
 
       <div class="dock-right">
+        <button id="btn-dock-update" class="dock-update-pill hidden" type="button" title="Actualización disponible" aria-label="Update available">
+          <span class="dock-upd-dot" aria-hidden="true"></span>
+          <span id="dock-update-text">v1.0.0</span>
+        </button>
+
+        <button id="btn-dock-overlay" class="dock-overlay-pill" type="button" title="Overlay In-Game" aria-label="Overlay In-Game">
+          <span class="dock-ov-dot" aria-hidden="true"></span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+            <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+            <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+          </svg>
+          <span id="dock-overlay-text">Overlay</span>
+        </button>
+
         <button id="btn-lang-toggle" class="lang-pill-btn" type="button" title="Cambiar idioma (ES / EN)">ES</button>
 
         <button id="btn-theme-toggle" class="dock-icon-btn" type="button" title="Cambiar modo claro / oscuro" aria-label="Toggle theme">
@@ -176,6 +192,18 @@
         </button>
       </div>
     </footer>
+  </div>
+
+  <!-- Native Frameless Window Edge & Corner Resize Handles -->
+  <div id="win-resize-handles" class="win-resize-handles hidden" aria-hidden="true">
+    <div class="win-resize-edge edge-n" data-resize-dir="n"></div>
+    <div class="win-resize-edge edge-s" data-resize-dir="s"></div>
+    <div class="win-resize-edge edge-e" data-resize-dir="e"></div>
+    <div class="win-resize-edge edge-w" data-resize-dir="w"></div>
+    <div class="win-resize-corner corner-nw" data-resize-dir="nw"></div>
+    <div class="win-resize-corner corner-ne" data-resize-dir="ne"></div>
+    <div class="win-resize-corner corner-sw" data-resize-dir="sw"></div>
+    <div class="win-resize-corner corner-se" data-resize-dir="se"></div>
   </div>
 
   <!-- Centered Player Summary Modal -->

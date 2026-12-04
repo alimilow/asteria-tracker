@@ -13,14 +13,23 @@ from asteria import APP_NAME
 from asteria.config import get_app_data_dir, get_resource_root
 from asteria.icon_gen import ensure_assets_icons
 from asteria.server import AsteriaBackend, AsteriaServer
+from asteria.window_resize import Win32WindowResizer
+
+MAIN_MIN_WIDTH = 860
+MAIN_MIN_HEIGHT = 560
 
 
 class WindowApi:
-    """Minimal pywebview JS bridge exposing native controls and Discord RPC sync."""
+    """Minimal pywebview JS bridge exposing native controls, frameless resize, and Discord RPC sync."""
 
-    def __init__(self, backend: AsteriaBackend | None = None) -> None:
+    def __init__(
+        self,
+        backend: AsteriaBackend | None = None,
+        resizer: Win32WindowResizer | None = None,
+    ) -> None:
         self._window: Any = None
         self._backend: AsteriaBackend | None = backend
+        self._resizer: Win32WindowResizer = resizer or Win32WindowResizer()
         self._maximized: bool = False
 
     def attach(self, window: Any) -> None:
@@ -44,11 +53,66 @@ class WindowApi:
             except Exception:
                 pass
 
+    def _resolve_hwnd(self) -> int:
+        window = self._window
+        if window is None:
+            return 0
+        native = getattr(window, "native", None)
+        if native is not None:
+            handle_obj = getattr(native, "Handle", None)
+            if handle_obj is not None:
+                for fn in (
+                    lambda h: int(h.ToInt64()),
+                    lambda h: int(h.ToInt32()),
+                    lambda h: int(h),
+                ):
+                    try:
+                        val = fn(handle_obj)
+                        if val:
+                            return val
+                    except Exception:
+                        continue
+        return 0
+
+    def _notify_js_maximized(self, is_max: bool) -> None:
+        window = self._window
+        if window is None:
+            return
+        try:
+            flag = "true" if is_max else "false"
+            window.evaluate_js(f"window.__asteriaWindowMaximized && window.__asteriaWindowMaximized({flag});")
+        except Exception:
+            pass
+
     def _on_maximized(self) -> None:
         self._maximized = True
+        self._resizer.end()
+        self._notify_js_maximized(True)
 
     def _on_restored(self) -> None:
         self._maximized = False
+        self._notify_js_maximized(False)
+
+    def begin_resize(self, direction: str) -> dict[str, Any]:
+        if self._window is None or self._maximized:
+            return {"ok": False}
+        hwnd = self._resolve_hwnd()
+        if not hwnd:
+            return {"ok": False}
+        return self._resizer.begin(
+            hwnd,
+            direction,
+            min_logical_w=MAIN_MIN_WIDTH,
+            min_logical_h=MAIN_MIN_HEIGHT,
+        )
+
+    def update_resize(self, dx_css: float = 0.0, dy_css: float = 0.0) -> bool:
+        if self._maximized:
+            return False
+        return self._resizer.update(dx_css=dx_css, dy_css=dy_css)
+
+    def end_resize(self) -> bool:
+        return self._resizer.end()
 
     def _on_closing(self) -> None:
         if self._backend is not None:
@@ -78,6 +142,64 @@ class WindowApi:
                 "connected": False,
             }
         return self._backend.get_discord_rpc_status()
+
+    def get_overlay_status(self) -> dict[str, Any]:
+        if self._backend is None:
+            return {
+                "status": "disabled",
+                "enabled": False,
+                "visible": False,
+                "preview": False,
+                "mode": "compact",
+                "hotkey": "alt+x",
+                "hotkey_label": "Alt + X",
+            }
+        return self._backend.get_overlay_status()
+
+    def set_overlay_settings(self, patch: dict[str, Any] | None = None) -> dict[str, Any]:
+        if self._backend is None:
+            return {"overlay": self.get_overlay_status()}
+        return self._backend.save_settings(patch if isinstance(patch, dict) else {})
+
+    def set_overlay_preview(self, active: bool) -> dict[str, Any]:
+        if self._backend is None:
+            return {"overlay": self.get_overlay_status()}
+        return {"overlay": self._backend.set_overlay_preview(bool(active))}
+
+    def toggle_overlay_preview(self) -> dict[str, Any]:
+        if self._backend is None:
+            return {"overlay": self.get_overlay_status()}
+        return {"overlay": self._backend.toggle_overlay_preview()}
+
+    def set_overlay_recording(self, recording: bool) -> dict[str, Any]:
+        if self._backend is None:
+            return {"overlay": self.get_overlay_status()}
+        return {"overlay": self._backend.set_overlay_recording(bool(recording))}
+
+    def get_update_status(self) -> dict[str, Any]:
+        if self._backend is None:
+            return {"status": "idle", "update_available": False, "can_self_update": False}
+        return self._backend.get_update_status()
+
+    def check_for_updates(self) -> dict[str, Any]:
+        if self._backend is None:
+            return {"update": self.get_update_status()}
+        return {"update": self._backend.check_for_updates(async_run=True)}
+
+    def download_update(self) -> dict[str, Any]:
+        if self._backend is None:
+            return {"update": self.get_update_status()}
+        return {"update": self._backend.download_update(async_run=True)}
+
+    def install_update(self) -> dict[str, Any]:
+        if self._backend is None:
+            return {"ok": False, "update": self.get_update_status()}
+        return self._backend.install_update()
+
+    def open_release_page(self) -> dict[str, Any]:
+        if self._backend is None:
+            return {"ok": False}
+        return {"ok": self._backend.open_release_page()}
 
     def minimize(self) -> bool:
         if self._window is None:
@@ -122,7 +244,21 @@ def run_self_check() -> int:
     server = AsteriaServer(backend=backend, port=0)
     server.start()
     try:
-        for route in ("/", "/styles/tokens.css", "/api/bootstrap", "/api/live", "/api/profile", "/api/diagnostics", "/api/discord-rpc"):
+        for route in (
+            "/",
+            "/styles/tokens.css",
+            "/overlay.html",
+            "/styles/overlay.css",
+            "/js/overlay.js",
+            "/api/bootstrap",
+            "/api/live",
+            "/api/profile",
+            "/api/diagnostics",
+            "/api/discord-rpc",
+            "/api/overlay",
+            "/api/update",
+            "/api/overlay/snapshot?preview=1",
+        ):
             with urllib.request.urlopen(f"{server.base_url}{route}", timeout=20) as resp:
                 if resp.status != 200:
                     if sys.stderr:
@@ -181,7 +317,7 @@ def main() -> int:
         url=server.base_url,
         width=1380,
         height=880,
-        min_size=(1024, 680),
+        min_size=(MAIN_MIN_WIDTH, MAIN_MIN_HEIGHT),
         background_color="#000000",
         frameless=True,
         easy_drag=False,
@@ -190,6 +326,29 @@ def main() -> int:
         js_api=window_api,
     )
     window_api.attach(window)
+    backend.updater.set_exit_handler(window_api.close)
+
+    # Secondary external WebView2 window for Vanguard-safe click-through In-Game Overlay
+    overlay_window = webview.create_window(
+        backend.overlay.OVERLAY_WINDOW_TITLE,
+        url=f"{server.base_url}/overlay.html",
+        width=364,
+        height=324,
+        x=18,
+        y=18,
+        frameless=True,
+        easy_drag=False,
+        resizable=False,
+        shadow=False,
+        focus=False,
+        on_top=True,
+        transparent=False,
+        background_color="#0B0B0E",
+        hidden=True,
+        text_select=False,
+        js_api=backend.overlay.create_window_api(),
+    )
+    backend.overlay.attach_window(overlay_window)
     try:
         webview.start(
             gui="edgechromium",

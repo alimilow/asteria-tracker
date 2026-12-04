@@ -543,6 +543,111 @@ html[data-scheme="accent"] .asteria-brand-mark .logo-star {
   gap: 6px;
 }
 
+.dock-overlay-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background: var(--card-bg);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+
+.dock-overlay-pill svg {
+  width: 13px;
+  height: 13px;
+  opacity: 0.82;
+  flex-shrink: 0;
+}
+
+.dock-overlay-pill:hover {
+  border-color: var(--border-subtle);
+  background: var(--card-elevated);
+  color: var(--text-primary);
+}
+
+.dock-overlay-pill .dock-ov-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.dock-overlay-pill.is-enabled {
+  border-color: rgba(var(--accent-blue-rgb), 0.34);
+  background: rgba(var(--accent-blue-rgb), 0.11);
+  color: var(--text-primary);
+}
+
+.dock-overlay-pill.is-enabled .dock-ov-dot {
+  background: var(--accent-blue);
+  box-shadow: 0 0 0 2.5px rgba(var(--accent-blue-rgb), 0.22);
+}
+
+.dock-overlay-pill.is-active {
+  border-color: rgba(52, 211, 153, 0.34);
+  background: var(--win-green-soft);
+  color: var(--win-green);
+}
+
+.dock-overlay-pill.is-active .dock-ov-dot {
+  background: var(--win-green);
+  box-shadow: 0 0 0 2.5px rgba(52, 211, 153, 0.22);
+}
+
+.dock-update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  border: 1px solid rgba(var(--accent-blue-rgb), 0.36);
+  background: rgba(var(--accent-blue-rgb), 0.13);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+
+.dock-update-pill.hidden {
+  display: none;
+}
+
+.dock-update-pill:hover {
+  border-color: rgba(var(--accent-blue-rgb), 0.58);
+  background: rgba(var(--accent-blue-rgb), 0.2);
+}
+
+.dock-update-pill .dock-upd-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-blue);
+  box-shadow: 0 0 0 2.5px rgba(var(--accent-blue-rgb), 0.22);
+}
+
+.dock-update-pill.is-ready {
+  border-color: rgba(52, 211, 153, 0.38);
+  background: var(--win-green-soft);
+  color: var(--win-green);
+}
+
+.dock-update-pill.is-ready .dock-upd-dot {
+  background: var(--win-green);
+  box-shadow: 0 0 0 2.5px rgba(52, 211, 153, 0.22);
+}
+
 .dock-icon-btn {
   width: 32px;
   height: 32px;
@@ -2677,6 +2782,182 @@ html[data-theme="light"] .setting-hint-warn {
   line-height: 1.5;
 }
 
+.settings-info-banner {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(var(--accent-blue-rgb), 0.08);
+  border: 1px solid rgba(var(--accent-blue-rgb), 0.22);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.settings-info-banner svg {
+  width: 16px;
+  height: 16px;
+  color: var(--accent-blue);
+  flex-shrink: 0;
+}
+
+.settings-pane-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.overlay-slider-wrap {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 190px;
+}
+
+.asteria-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 140px;
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--icon-box-bg);
+  outline: none;
+  cursor: pointer;
+}
+
+.asteria-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--accent-blue);
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+}
+
+.overlay-opacity-val {
+  min-width: 38px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.discord-rpc-pill.is-preview {
+  background: rgba(var(--accent-blue-rgb), 0.14);
+  border-color: rgba(var(--accent-blue-rgb), 0.34);
+  color: var(--accent-blue);
+}
+
+.discord-rpc-pill.is-preview .rpc-pill-dot {
+  background: var(--accent-blue);
+  box-shadow: 0 0 0 2.5px rgba(var(--accent-blue-rgb), 0.22);
+}
+
+.hotkey-recorder-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hotkey-recorder-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 148px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-panel);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
+}
+
+.hotkey-recorder-btn:hover {
+  border-color: rgba(var(--accent-blue-rgb), 0.55);
+  background: var(--card-elevated);
+}
+
+.hotkey-recorder-btn.is-recording {
+  border-color: var(--accent-blue);
+  background: rgba(var(--accent-blue-rgb), 0.14);
+  box-shadow: 0 0 0 3px rgba(var(--accent-blue-rgb), 0.18);
+  color: var(--text-primary);
+}
+
+.hotkey-rec-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-blue);
+  flex-shrink: 0;
+  animation: hotkeyRecPulse 1.1s ease-in-out infinite;
+}
+
+@keyframes hotkeyRecPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.85); }
+}
+
+.hotkey-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--icon-box-bg);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+
+.hotkey-plus {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.hotkey-reset-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
+}
+
+.hotkey-reset-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.hotkey-reset-btn:hover {
+  border-color: var(--border-subtle);
+  background: var(--card-elevated);
+  color: var(--text-primary);
+}
+
 /* Palette Picker inside Appearance */
 .palette-grid {
   display: flex;
@@ -2963,4 +3244,177 @@ html[data-theme="light"] .setting-hint-warn {
   .match-row-main > div:nth-child(5) {
     display: none;
   }
+}
+
+/* ==================== 13. FRAMELESS WINDOW RESIZE HANDLES ==================== */
+.win-resize-handles {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9500;
+}
+
+.win-resize-handles.hidden,
+html.is-maximized .win-resize-handles {
+  display: none;
+}
+
+.win-resize-edge,
+.win-resize-corner {
+  position: fixed;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  user-select: none;
+  touch-action: none;
+}
+
+.win-resize-edge.edge-n {
+  top: 0;
+  left: 12px;
+  right: 10px;
+  height: 4px;
+  cursor: ns-resize;
+}
+
+.win-resize-edge.edge-s {
+  bottom: 0;
+  left: 12px;
+  right: 14px;
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.win-resize-edge.edge-w {
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.win-resize-edge.edge-e {
+  right: 0;
+  top: 10px;
+  bottom: 14px;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.win-resize-corner.corner-nw {
+  top: 0;
+  left: 0;
+  width: 12px;
+  height: 12px;
+  cursor: nwse-resize;
+}
+
+.win-resize-corner.corner-ne {
+  top: 0;
+  right: 0;
+  width: 8px;
+  height: 8px;
+  cursor: nesw-resize;
+}
+
+.win-resize-corner.corner-sw {
+  bottom: 0;
+  left: 0;
+  width: 12px;
+  height: 12px;
+  cursor: nesw-resize;
+}
+
+.win-resize-corner.corner-se {
+  bottom: 0;
+  right: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+}
+
+.win-resize-corner.corner-se::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid var(--text-muted);
+  border-bottom: 1.5px solid var(--text-muted);
+  border-bottom-right-radius: 2px;
+  opacity: 0.22;
+  transition: opacity var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
+}
+
+.win-resize-corner.corner-se:hover::after,
+html.is-window-resizing .win-resize-corner.corner-se::after {
+  opacity: 0.85;
+  border-color: var(--accent-blue);
+}
+
+html.is-window-resizing,
+html.is-window-resizing * {
+  user-select: none !important;
+}
+
+/* ==================== 14. GITHUB AUTO-UPDATER CARD ==================== */
+.update-progress-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.update-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--icon-box-bg);
+  overflow: hidden;
+  border: 1px solid var(--border-hairline);
+}
+
+.update-progress-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--accent-blue);
+  transition: width 180ms ease;
+}
+
+.update-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.update-notes-box {
+  width: 100%;
+  max-height: 150px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-inset, rgba(255, 255, 255, 0.03));
+  border: 1px solid var(--border-hairline);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.update-actions-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.update-error-line {
+  font-size: 11.5px;
+  color: var(--loss-red);
+  line-height: 1.4;
 }

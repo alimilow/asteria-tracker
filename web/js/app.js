@@ -47,6 +47,36 @@
     settings: null,
     diagnostics: null,
     discordRpc: { status: "disabled", enabled: false, show_rank_score: true, connected: false },
+    overlay: {
+      status: "disabled",
+      enabled: false,
+      visible: false,
+      preview: false,
+      mode: "compact",
+      hotkey: "alt+x",
+      hotkey_label: "Alt + X",
+      hotkey_registered: false,
+      position: "top-right",
+      opacity: 88,
+      only_when_focused: true,
+      auto_show_in_match: true,
+    },
+    update: {
+      status: "idle",
+      current_version: "1.0.0",
+      latest_version: "",
+      update_available: false,
+      release_name: "",
+      release_notes: "",
+      release_url: "",
+      asset_size: 0,
+      downloaded_bytes: 0,
+      total_bytes: 0,
+      progress_pct: 0,
+      can_self_update: false,
+      auto_check_updates: true,
+      error: "",
+    },
     settingsTab: "account",
     settingsQuery: "",
     liveData: null,
@@ -66,8 +96,16 @@
     searchLoading: false,
     livePollInFlight: false,
     discordPollInFlight: false,
+    overlayPollInFlight: false,
+    updatePollInFlight: false,
+    updateManualCheckPending: false,
+    overlayOpacityTimer: null,
+    hotkeyRecording: false,
+    hotkeyRecorderCleanup: null,
     pollTimer: null,
     discordStatusTimer: null,
+    overlayStatusTimer: null,
+    updatePollTimer: null,
     snackTimer: null,
     isMaximized: false,
   };
@@ -148,10 +186,22 @@
   }
 
   // ==================== FRAMELESS WINDOW CONTROLS ====================
+  const RESIZE_CURSORS = {
+    n: "ns-resize",
+    s: "ns-resize",
+    e: "ew-resize",
+    w: "ew-resize",
+    nw: "nwse-resize",
+    se: "nwse-resize",
+    ne: "nesw-resize",
+    sw: "nesw-resize",
+  };
+
   function syncMaxButtonIcons() {
     const iconMax = document.getElementById("win-icon-max");
     const iconRestore = document.getElementById("win-icon-restore");
     const maxBtn = document.getElementById("btn-win-max");
+    document.documentElement.classList.toggle("is-maximized", Boolean(STATE.isMaximized));
     if (iconMax && iconRestore) {
       iconMax.classList.toggle("hidden", STATE.isMaximized);
       iconRestore.classList.toggle("hidden", !STATE.isMaximized);
@@ -163,11 +213,17 @@
     }
   }
 
+  window.__asteriaWindowMaximized = (isMax) => {
+    STATE.isMaximized = Boolean(isMax);
+    syncMaxButtonIcons();
+  };
+
   function revealWindowControlsIfNative() {
     const box = document.getElementById("win-controls");
-    if (!box) return;
+    const resizeHandles = document.getElementById("win-resize-handles");
     const hasApi = Boolean(window.pywebview && window.pywebview.api);
-    box.classList.toggle("hidden", !hasApi);
+    if (box) box.classList.toggle("hidden", !hasApi);
+    if (resizeHandles) resizeHandles.classList.toggle("hidden", !hasApi);
     if (hasApi && typeof window.pywebview.api.is_maximized === "function") {
       Promise.resolve(window.pywebview.api.is_maximized())
         .then((val) => {
@@ -187,8 +243,121 @@
     } catch (_) {}
   }
 
+  function wireWindowResizeHandles() {
+    const container = document.getElementById("win-resize-handles");
+    if (!container || container.dataset.wired === "1") return;
+    container.dataset.wired = "1";
+
+    let activeDir = "";
+    let activePointerId = null;
+    let activeEl = null;
+    let startScreenX = 0;
+    let startScreenY = 0;
+    let latestDx = 0;
+    let latestDy = 0;
+    let inFlight = false;
+    let dirty = false;
+    let rafId = 0;
+
+    function flushResize() {
+      rafId = 0;
+      if (!activeDir || inFlight || !dirty) return;
+      const api = window.pywebview?.api;
+      if (!api || typeof api.update_resize !== "function") return;
+      dirty = false;
+      inFlight = true;
+      Promise.resolve(api.update_resize(latestDx, latestDy))
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+          if (dirty && activeDir && !rafId) {
+            rafId = requestAnimationFrame(flushResize);
+          }
+        });
+    }
+
+    function finishResize() {
+      if (!activeDir) return;
+      const el = activeEl;
+      const pid = activePointerId;
+      activeDir = "";
+      activePointerId = null;
+      activeEl = null;
+      dirty = false;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      document.documentElement.classList.remove("is-window-resizing");
+      document.documentElement.style.cursor = "";
+      if (el && pid !== null) {
+        try {
+          if (el.hasPointerCapture(pid)) el.releasePointerCapture(pid);
+        } catch (_) {}
+      }
+      window.removeEventListener("pointermove", onPointerMove, true);
+      window.removeEventListener("pointerup", finishResize, true);
+      window.removeEventListener("pointercancel", finishResize, true);
+      window.removeEventListener("blur", finishResize);
+      try {
+        window.pywebview?.api?.end_resize?.();
+      } catch (_) {}
+    }
+
+    function onPointerMove(e) {
+      if (!activeDir || (activePointerId !== null && e.pointerId !== activePointerId)) return;
+      latestDx = e.screenX - startScreenX;
+      latestDy = e.screenY - startScreenY;
+      dirty = true;
+      if (!inFlight && !rafId) {
+        rafId = requestAnimationFrame(flushResize);
+      }
+    }
+
+    container.querySelectorAll("[data-resize-dir]").forEach((handle) => {
+      handle.addEventListener("pointerdown", async (e) => {
+        if (e.button !== 0 || STATE.isMaximized) return;
+        const api = window.pywebview?.api;
+        if (!api || typeof api.begin_resize !== "function") return;
+        const dir = handle.getAttribute("data-resize-dir") || "";
+        if (!dir) return;
+        e.preventDefault();
+        e.stopPropagation();
+
+        startScreenX = e.screenX;
+        startScreenY = e.screenY;
+        latestDx = 0;
+        latestDy = 0;
+        activeDir = dir;
+        activePointerId = e.pointerId;
+        activeEl = handle;
+        document.documentElement.classList.add("is-window-resizing");
+        document.documentElement.style.cursor = RESIZE_CURSORS[dir] || "";
+
+        try {
+          handle.setPointerCapture(e.pointerId);
+        } catch (_) {}
+
+        window.addEventListener("pointermove", onPointerMove, true);
+        window.addEventListener("pointerup", finishResize, true);
+        window.addEventListener("pointercancel", finishResize, true);
+        window.addEventListener("blur", finishResize);
+
+        try {
+          const res = await api.begin_resize(dir);
+          if (!res || !res.ok) {
+            finishResize();
+          }
+        } catch (_) {
+          finishResize();
+        }
+      });
+    });
+  }
+
   function wireWindowControls() {
     revealWindowControlsIfNative();
+    wireWindowResizeHandles();
     window.addEventListener("pywebviewready", revealWindowControlsIfNative);
 
     document.getElementById("btn-win-min")?.addEventListener("click", () => {
@@ -300,6 +469,8 @@
     const loadingLbl = document.getElementById("loading-app-label");
     if (loadingLbl) loadingLbl.textContent = t("loading_app");
 
+    updateDockOverlayPill();
+    updateDockUpdatePill();
     updateHistoryButtons();
   }
 
@@ -392,7 +563,561 @@
       pIcon.onerror = () => { pIcon.src = FALLBACK_ICON_DATA; };
     }
 
+    updateDockOverlayPill();
+    updateDockUpdatePill();
     updateHistoryButtons();
+  }
+
+  const HOTKEY_STANDALONE_TOKENS = new Set([
+    "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+    "insert", "home", "end", "pageup", "pagedown", "pause", "scrolllock",
+    "num0", "num1", "num2", "num3", "num4", "num5", "num6", "num7", "num8", "num9",
+    "num*", "num+", "num-", "num.", "num/",
+  ]);
+
+  const HOTKEY_BLOCKED_COMBOS = new Set([
+    "alt+f4", "alt+tab", "alt+shift+tab", "ctrl+alt+tab", "ctrl+alt+delete", "ctrl+shift+escape",
+  ]);
+
+  const HOTKEY_DISPLAY_MAP = {
+    ctrl: "Ctrl",
+    alt: "Alt",
+    shift: "Shift",
+    insert: "Insert",
+    delete: "Delete",
+    home: "Home",
+    end: "End",
+    pageup: "PgUp",
+    pagedown: "PgDn",
+    pause: "Pause",
+    scrolllock: "ScrollLock",
+    tab: "Tab",
+    space: "Space",
+    up: "Up",
+    down: "Down",
+    left: "Left",
+    right: "Right",
+    backquote: "`",
+    minus: "-",
+    equal: "=",
+    bracketleft: "[",
+    bracketright: "]",
+    backslash: "\\",
+    semicolon: ";",
+    quote: "'",
+    comma: ",",
+    period: ".",
+    slash: "/",
+    "num*": "Num *",
+    "num+": "Num +",
+    "num-": "Num -",
+    "num.": "Num .",
+    "num/": "Num /",
+  };
+
+  function splitHotkeyTokens(raw) {
+    const clean = String(raw || "alt+x").trim().toLowerCase();
+    if (!clean) return ["alt", "x"];
+    if (clean.endsWith("num+")) {
+      const prefix = clean.slice(0, -4).replace(/\++$/, "");
+      const head = prefix ? prefix.split("+").filter(Boolean) : [];
+      return [...head, "num+"];
+    }
+    return clean.split("+").filter(Boolean);
+  }
+
+  function formatHotkeyTokenLabel(tok) {
+    if (HOTKEY_DISPLAY_MAP[tok]) return HOTKEY_DISPLAY_MAP[tok];
+    if (/^num[0-9]$/.test(tok)) return `Num ${tok.slice(3)}`;
+    if (/^f([1-9]|1[0-2])$/.test(tok)) return tok.toUpperCase();
+    if (tok.length === 1) return tok.toUpperCase();
+    return tok.charAt(0).toUpperCase() + tok.slice(1);
+  }
+
+  function formatOverlayHotkeyLabel(raw) {
+    return splitHotkeyTokens(raw).map(formatHotkeyTokenLabel).join(" + ");
+  }
+
+  function renderHotkeyKeycapsHtml(raw) {
+    return splitHotkeyTokens(raw)
+      .map((tok) => `<kbd class="hotkey-keycap">${escHtml(formatHotkeyTokenLabel(tok))}</kbd>`)
+      .join('<span class="hotkey-plus">+</span>');
+  }
+
+  function codeToHotkeyToken(code) {
+    if (!code) return null;
+    if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
+    if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+    if (/^F([1-9]|1[0-2])$/.test(code)) return code.toLowerCase();
+    if (/^Numpad[0-9]$/.test(code)) return `num${code.slice(6)}`;
+    const map = {
+      NumpadMultiply: "num*",
+      NumpadAdd: "num+",
+      NumpadSubtract: "num-",
+      NumpadDecimal: "num.",
+      NumpadDivide: "num/",
+      Insert: "insert",
+      Delete: "delete",
+      Home: "home",
+      End: "end",
+      PageUp: "pageup",
+      PageDown: "pagedown",
+      Pause: "pause",
+      ScrollLock: "scrolllock",
+      Tab: "tab",
+      Space: "space",
+      ArrowUp: "up",
+      ArrowDown: "down",
+      ArrowLeft: "left",
+      ArrowRight: "right",
+      Backquote: "backquote",
+      Minus: "minus",
+      Equal: "equal",
+      BracketLeft: "bracketleft",
+      BracketRight: "bracketright",
+      Backslash: "backslash",
+      Semicolon: "semicolon",
+      Quote: "quote",
+      Comma: "comma",
+      Period: "period",
+      Slash: "slash",
+    };
+    return map[code] || null;
+  }
+
+  async function notifyBackendHotkeyRecording(recording) {
+    try {
+      if (window.pywebview?.api?.set_overlay_recording) {
+        await window.pywebview.api.set_overlay_recording(Boolean(recording));
+      } else {
+        await apiPost("/api/overlay/recording", { recording: Boolean(recording) });
+      }
+    } catch (_) {}
+  }
+
+  function stopHotkeyRecording(notifyBackend = true) {
+    const wasRecording = Boolean(STATE.hotkeyRecording);
+    STATE.hotkeyRecording = false;
+    if (typeof STATE.hotkeyRecorderCleanup === "function") {
+      try {
+        STATE.hotkeyRecorderCleanup();
+      } catch (_) {}
+      STATE.hotkeyRecorderCleanup = null;
+    }
+    const btn = document.getElementById("btn-overlay-hotkey-record");
+    if (btn) {
+      btn.classList.remove("is-recording");
+      const curHk = String(STATE.settings?.overlay_hotkey || STATE.overlay?.hotkey || "alt+x");
+      btn.innerHTML = renderHotkeyKeycapsHtml(curHk);
+      btn.title = t("settings_overlay_hotkey_click");
+    }
+    if (wasRecording && notifyBackend) {
+      notifyBackendHotkeyRecording(false);
+    }
+  }
+
+  function getOverlayHotkeyLabel() {
+    const raw = String(STATE.settings?.overlay_hotkey || STATE.overlay?.hotkey || "alt+x").toLowerCase();
+    return STATE.overlay?.hotkey_label || formatOverlayHotkeyLabel(raw);
+  }
+
+  function updateDockOverlayPill() {
+    const btn = document.getElementById("btn-dock-overlay");
+    const txt = document.getElementById("dock-overlay-text");
+    if (!btn || !txt) return;
+    const ov = STATE.overlay || {};
+    const enabled = Boolean(STATE.settings?.overlay_enabled ?? ov.enabled);
+    const preview = Boolean(ov.preview);
+    const visible = Boolean(ov.visible);
+    const hk = getOverlayHotkeyLabel();
+
+    btn.classList.remove("is-enabled", "is-active");
+    if (preview) {
+      btn.classList.add("is-enabled");
+      txt.textContent = t("dock_overlay_preview");
+    } else if (enabled && visible) {
+      btn.classList.add("is-active");
+      txt.textContent = t("dock_overlay_ready", { hotkey: hk });
+    } else if (enabled) {
+      btn.classList.add("is-enabled");
+      txt.textContent = t("dock_overlay_ready", { hotkey: hk });
+    } else {
+      txt.textContent = t("dock_overlay_off");
+    }
+    btn.title = `${t("settings_overlay_title")} (${hk})`;
+  }
+
+  function getOverlayPillModel() {
+    const ov = STATE.overlay || {};
+    const enabled = Boolean(STATE.settings?.overlay_enabled ?? ov.enabled);
+    const hk = getOverlayHotkeyLabel();
+    if (ov.preview || ov.status === "preview") {
+      return {
+        cls: "is-preview",
+        showDot: true,
+        text: t("settings_overlay_status_preview"),
+      };
+    }
+    if (!enabled || ov.status === "disabled") {
+      return {
+        cls: "is-disabled",
+        showDot: false,
+        text: t("settings_overlay_status_disabled"),
+      };
+    }
+    if (ov.visible || ov.status === "active") {
+      return {
+        cls: "is-connected",
+        showDot: true,
+        text: t("settings_overlay_status_active"),
+      };
+    }
+    return {
+      cls: "is-standby",
+      showDot: true,
+      text: t("settings_overlay_status_ready", { hotkey: hk }),
+    };
+  }
+
+  function syncOverlayStatusDom() {
+    updateDockOverlayPill();
+    const pill = document.getElementById("overlay-status-pill");
+    if (pill) {
+      const model = getOverlayPillModel();
+      pill.className = `discord-rpc-pill ${model.cls}`;
+      pill.innerHTML = `${model.showDot ? '<span class="rpc-pill-dot" aria-hidden="true"></span>' : ""}<span>${escHtml(model.text)}</span>`;
+    }
+    const prevBtn = document.getElementById("btn-overlay-preview");
+    if (prevBtn) {
+      const isPrev = Boolean(STATE.overlay?.preview);
+      prevBtn.textContent = isPrev ? t("settings_overlay_preview_stop") : t("settings_overlay_preview_btn");
+      prevBtn.classList.toggle("primary", isPrev);
+    }
+    const warnEl = document.getElementById("overlay-hotkey-warn");
+    if (warnEl) {
+      const enabled = Boolean(STATE.settings?.overlay_enabled ?? STATE.overlay?.enabled);
+      const showWarn = Boolean(
+        enabled &&
+        !STATE.hotkeyRecording &&
+        !STATE.overlay?.recording_hotkey &&
+        STATE.overlay?.window_attached &&
+        STATE.overlay?.hotkey_registered === false
+      );
+      warnEl.classList.toggle("hidden", !showWarn);
+    }
+    const recBtn = document.getElementById("btn-overlay-hotkey-record");
+    if (recBtn && !STATE.hotkeyRecording) {
+      const curHk = String(STATE.settings?.overlay_hotkey || STATE.overlay?.hotkey || "alt+x");
+      recBtn.innerHTML = renderHotkeyKeycapsHtml(curHk);
+    }
+    const resetBtn = document.getElementById("btn-overlay-hotkey-reset");
+    if (resetBtn) {
+      const curHk = String(STATE.settings?.overlay_hotkey || STATE.overlay?.hotkey || "alt+x").toLowerCase();
+      resetBtn.classList.toggle("hidden", curHk === "alt+x");
+    }
+    const sizeLbl = document.getElementById("lbl-overlay-size");
+    const sizeResetBtn = document.getElementById("btn-overlay-size-reset");
+    if (sizeLbl || sizeResetBtn) {
+      const ovMode = (STATE.overlay?.mode || STATE.settings?.overlay_mode) === "board" ? "board" : "compact";
+      const defW = ovMode === "board" ? 784 : 364;
+      const curW = Number(
+        ovMode === "board"
+          ? STATE.overlay?.board_width ?? STATE.settings?.overlay_board_width ?? defW
+          : STATE.overlay?.compact_width ?? STATE.settings?.overlay_compact_width ?? defW
+      );
+      const scalePct = Math.round((curW / defW) * 100);
+      if (sizeLbl) sizeLbl.textContent = `${scalePct}% · ${Math.round(curW)} px`;
+      if (sizeResetBtn) sizeResetBtn.classList.toggle("hidden", Math.abs(curW - defW) < 2);
+      if (STATE.settings) {
+        if (STATE.overlay?.compact_width) STATE.settings.overlay_compact_width = STATE.overlay.compact_width;
+        if (STATE.overlay?.board_width) STATE.settings.overlay_board_width = STATE.overlay.board_width;
+      }
+    }
+  }
+
+  async function pollOverlayStatus() {
+    if (STATE.overlayPollInFlight) return;
+    STATE.overlayPollInFlight = true;
+    try {
+      let data = null;
+      if (window.pywebview?.api?.get_overlay_status) {
+        data = await window.pywebview.api.get_overlay_status();
+      } else {
+        data = await apiGet("/api/overlay");
+      }
+      if (data && typeof data === "object") {
+        STATE.overlay = data;
+        syncOverlayStatusDom();
+      }
+    } catch (_) {
+      // Tolerate transient status fetch hiccup
+    } finally {
+      STATE.overlayPollInFlight = false;
+    }
+  }
+
+  async function syncOverlaySettings(patch, toastMsg) {
+    try {
+      let res = null;
+      if (window.pywebview?.api?.set_overlay_settings) {
+        res = await window.pywebview.api.set_overlay_settings(patch);
+      } else {
+        res = await apiPost("/api/settings", patch);
+      }
+      if (res?.settings) STATE.settings = res.settings;
+      if (res?.diagnostics) STATE.diagnostics = res.diagnostics;
+      if (res?.overlay) STATE.overlay = res.overlay;
+      syncOverlayStatusDom();
+      if (toastMsg) showSnackbar(toastMsg);
+      return res;
+    } catch (err) {
+      showSnackbar(err?.message || String(err));
+      return null;
+    }
+  }
+
+  async function toggleOverlayPreview() {
+    const nextActive = !Boolean(STATE.overlay?.preview);
+    try {
+      let res = null;
+      if (window.pywebview?.api?.set_overlay_preview) {
+        res = await window.pywebview.api.set_overlay_preview(nextActive);
+      } else {
+        res = await apiPost("/api/overlay/preview", { active: nextActive });
+      }
+      if (res?.overlay) STATE.overlay = res.overlay;
+      syncOverlayStatusDom();
+      showSnackbar(nextActive ? t("toast_overlay_preview_on") : t("toast_overlay_preview_off"));
+      return res;
+    } catch (err) {
+      showSnackbar(err?.message || String(err));
+      return null;
+    }
+  }
+
+  // ==================== GITHUB AUTO-UPDATER ====================
+  function formatMegabytes(bytes) {
+    const num = Number(bytes || 0);
+    if (num <= 0) return "0.0 MB";
+    return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function getUpdatePillModel() {
+    const u = STATE.update || {};
+    const st = String(u.status || "idle");
+    const ver = u.latest_version || STATE.appVersion || "1.0.0";
+    if (st === "checking") {
+      return { cls: "is-waiting", showDot: true, text: t("settings_updates_status_checking") };
+    }
+    if (st === "up_to_date") {
+      return { cls: "is-connected", showDot: true, text: t("settings_updates_status_up_to_date") };
+    }
+    if (st === "available") {
+      return { cls: "is-standby", showDot: true, text: t("settings_updates_status_available", { ver }) };
+    }
+    if (st === "downloading") {
+      return { cls: "is-waiting", showDot: true, text: t("settings_updates_status_downloading", { pct: u.progress_pct || 0 }) };
+    }
+    if (st === "ready") {
+      return { cls: "is-connected", showDot: true, text: t("settings_updates_status_ready", { ver }) };
+    }
+    if (st === "installing") {
+      return { cls: "is-waiting", showDot: true, text: t("settings_updates_status_installing") };
+    }
+    if (st === "error") {
+      return { cls: "is-disabled", showDot: false, text: t("settings_updates_status_error") };
+    }
+    return { cls: "is-disabled", showDot: false, text: t("settings_updates_status_idle") };
+  }
+
+  function updateDockUpdatePill() {
+    const btn = document.getElementById("btn-dock-update");
+    const txt = document.getElementById("dock-update-text");
+    if (!btn || !txt) return;
+    const u = STATE.update || {};
+    const st = String(u.status || "idle");
+    const ver = u.latest_version || "";
+    btn.classList.remove("is-ready");
+
+    if (st === "available" && ver) {
+      btn.classList.remove("hidden");
+      txt.textContent = t("dock_update_available", { ver });
+      btn.title = t("settings_updates_desc_available", { ver });
+    } else if (st === "downloading") {
+      btn.classList.remove("hidden");
+      txt.textContent = t("dock_update_downloading", { pct: u.progress_pct || 0 });
+      btn.title = t("settings_updates_desc_downloading");
+    } else if (st === "ready" && ver) {
+      btn.classList.remove("hidden");
+      btn.classList.add("is-ready");
+      txt.textContent = t("dock_update_ready", { ver });
+      btn.title = t("settings_updates_desc_ready", { ver });
+    } else {
+      btn.classList.add("hidden");
+    }
+  }
+
+  function stopUpdatePolling() {
+    if (STATE.updatePollTimer) {
+      clearInterval(STATE.updatePollTimer);
+      STATE.updatePollTimer = null;
+    }
+  }
+
+  function ensureUpdatePolling() {
+    const st = String(STATE.update?.status || "idle");
+    if (st === "checking" || st === "downloading" || st === "installing") {
+      if (!STATE.updatePollTimer) {
+        STATE.updatePollTimer = setInterval(pollUpdateStatus, 550);
+      }
+    } else {
+      stopUpdatePolling();
+    }
+  }
+
+  function syncUpdateProgressInPlace() {
+    updateDockUpdatePill();
+    const u = STATE.update || {};
+    const pill = document.getElementById("update-status-pill");
+    if (pill) {
+      const m = getUpdatePillModel();
+      pill.className = `discord-rpc-pill ${m.cls}`;
+      pill.innerHTML = `${m.showDot ? '<span class="rpc-pill-dot" aria-hidden="true"></span>' : ""}<span>${escHtml(m.text)}</span>`;
+    }
+    const bar = document.getElementById("update-progress-fill");
+    const metaPct = document.getElementById("update-progress-pct");
+    const metaBytes = document.getElementById("update-progress-bytes");
+    if (bar) bar.style.width = `${Math.max(0, Math.min(100, Number(u.progress_pct || 0)))}%`;
+    if (metaPct) metaPct.textContent = `${Math.max(0, Math.min(100, Number(u.progress_pct || 0)))}%`;
+    if (metaBytes) {
+      const total = Number(u.total_bytes || u.asset_size || 0);
+      metaBytes.textContent = total > 0
+        ? `${formatMegabytes(u.downloaded_bytes)} / ${formatMegabytes(total)}`
+        : formatMegabytes(u.downloaded_bytes);
+    }
+  }
+
+  async function pollUpdateStatus() {
+    if (STATE.updatePollInFlight) return;
+    STATE.updatePollInFlight = true;
+    try {
+      let data = null;
+      if (window.pywebview?.api?.get_update_status) {
+        data = await window.pywebview.api.get_update_status();
+      } else {
+        data = await apiGet("/api/update");
+      }
+      if (!data || typeof data !== "object") return;
+      const prevStatus = String(STATE.update?.status || "idle");
+      const nextStatus = String(data.status || "idle");
+      STATE.update = data;
+      updateDockUpdatePill();
+      ensureUpdatePolling();
+
+      if (prevStatus !== nextStatus) {
+        if (STATE.updateManualCheckPending && nextStatus !== "checking") {
+          STATE.updateManualCheckPending = false;
+          if (nextStatus === "up_to_date") {
+            showSnackbar(t("toast_update_up_to_date"));
+          } else if (nextStatus === "available") {
+            showSnackbar(t("toast_update_available", { ver: data.latest_version }));
+          } else if (nextStatus === "error" && data.error) {
+            showSnackbar(data.error);
+          }
+        } else if (prevStatus === "downloading" && nextStatus === "ready") {
+          showSnackbar(t("toast_update_ready", { ver: data.latest_version }));
+        } else if (prevStatus === "downloading" && nextStatus === "error" && data.error) {
+          showSnackbar(data.error);
+        }
+        if (STATE.view === "settings" && STATE.settingsTab === "about" && !STATE.settingsQuery.trim()) {
+          renderSettingsView();
+        }
+      } else if (nextStatus === "downloading") {
+        syncUpdateProgressInPlace();
+      }
+    } catch (_) {
+      // Quietly tolerate transient polling error
+    } finally {
+      STATE.updatePollInFlight = false;
+    }
+  }
+
+  async function triggerUpdateCheck() {
+    STATE.updateManualCheckPending = true;
+    try {
+      let res = null;
+      if (window.pywebview?.api?.check_for_updates) {
+        res = await window.pywebview.api.check_for_updates();
+      } else {
+        res = await apiPost("/api/update/check", {});
+      }
+      if (res?.update) STATE.update = res.update;
+      updateDockUpdatePill();
+      ensureUpdatePolling();
+      if (STATE.view === "settings" && STATE.settingsTab === "about") {
+        renderSettingsView();
+      }
+      showSnackbar(t("toast_update_checking"));
+    } catch (err) {
+      STATE.updateManualCheckPending = false;
+      showSnackbar(err?.message || String(err));
+    }
+  }
+
+  async function triggerUpdateDownload() {
+    try {
+      let res = null;
+      if (window.pywebview?.api?.download_update) {
+        res = await window.pywebview.api.download_update();
+      } else {
+        res = await apiPost("/api/update/download", {});
+      }
+      if (res?.update) STATE.update = res.update;
+      updateDockUpdatePill();
+      ensureUpdatePolling();
+      if (STATE.view === "settings" && STATE.settingsTab === "about") {
+        renderSettingsView();
+      }
+    } catch (err) {
+      showSnackbar(err?.message || String(err));
+    }
+  }
+
+  async function triggerUpdateInstall() {
+    try {
+      let res = null;
+      if (window.pywebview?.api?.install_update) {
+        res = await window.pywebview.api.install_update();
+      } else {
+        res = await apiPost("/api/update/install", {});
+      }
+      if (res?.update) STATE.update = res.update;
+      updateDockUpdatePill();
+      if (res?.ok) {
+        if (res.mode === "source_open_folder") {
+          showSnackbar(t("toast_update_folder_opened"));
+        } else {
+          showSnackbar(t("toast_update_installing"));
+        }
+      } else if (res?.update?.error) {
+        showSnackbar(res.update.error);
+      }
+      if (STATE.view === "settings" && STATE.settingsTab === "about") {
+        renderSettingsView();
+      }
+    } catch (err) {
+      showSnackbar(err?.message || String(err));
+    }
+  }
+
+  async function openUpdateReleasePage() {
+    try {
+      if (window.pywebview?.api?.open_release_page) {
+        await window.pywebview.api.open_release_page();
+      } else {
+        await apiPost("/api/update/open-release", {});
+      }
+    } catch (_) {}
   }
 
   function getDiscordRpcPillModel() {
@@ -484,9 +1209,11 @@
       STATE.settings = res.settings;
       STATE.diagnostics = res.diagnostics;
       if (res.discord_rpc) STATE.discordRpc = res.discord_rpc;
+      if (res.overlay) STATE.overlay = res.overlay;
       applyCurrentTheme();
       updateRailAndHeader();
       syncDiscordRpcPillDom();
+      syncOverlayStatusDom();
       if (toastMsg) showSnackbar(toastMsg);
       return res;
     } catch (err) {
@@ -1858,6 +2585,7 @@
       shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>',
       sun: '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path>',
       refresh: '<polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>',
+      download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line>',
     };
     return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${map[kind] || map.info}</svg>`;
   }
@@ -1902,11 +2630,12 @@
         { tab: "appearance", icon: "sun", title: t("settings_theme_label"), desc: t("settings_theme_desc"), keywords: "dark light theme tema oscuro claro" },
         { tab: "appearance", icon: "globe", title: t("settings_lang_label"), desc: t("settings_lang_desc"), keywords: "language idioma english espanol es en" },
         { tab: "appearance", icon: "palette", title: t("settings_palette_label"), desc: t("settings_palette_desc"), keywords: "color palette accent cobalt monochrome personalizado" },
-        { tab: "overlay", icon: "overlay", title: t("settings_overlay_row_main"), desc: t("settings_overlay_row_main_desc"), soon: true, keywords: "overlay in-game hud proximamente coming soon" },
+        { tab: "overlay", icon: "overlay", title: t("settings_overlay_row_main"), desc: t("settings_overlay_row_main_desc"), keywords: "overlay in-game hud hotkey opacity position compacto board vanguard" },
         { tab: "henrik", icon: "key", title: t("settings_henrik_key"), desc: t("settings_henrik_key_desc"), keywords: "henrik api key clave token search" },
         { tab: "discord", icon: "discord", title: t("settings_discord_row_rpc"), desc: t("settings_discord_row_rpc_desc"), keywords: "discord rpc rich presence actividad estado" },
         { tab: "discord", icon: "activity", title: t("settings_discord_row_rank"), desc: t("settings_discord_row_rank_desc"), keywords: "discord rpc rank score rango marcador mapa" },
         { tab: "cache", icon: "refresh", title: t("settings_cache_clear_label"), desc: t("settings_cache_clear_desc"), keywords: "cache storage refresh limpiar actualizar datos" },
+        { tab: "about", icon: "download", title: t("settings_updates_title"), desc: t("settings_updates_auto_desc"), keywords: "update auto updater github release version descargar actualizar" },
         { tab: "about", icon: "info", title: t("settings_about_title"), desc: `Asteria Tracker v${STATE.appVersion}`, keywords: "about version acerca webview2" },
         { tab: "help", icon: "book", title: t("settings_henrik_guide_q"), desc: t("settings_help_sub"), keywords: "help guide docs ayuda guia key" },
       ];
@@ -2262,51 +2991,208 @@
     }
 
     if (tab === "overlay") {
+      const ovEnabled = Boolean(s.overlay_enabled);
+      const ovMode = s.overlay_mode === "board" ? "board" : "compact";
+      const ovHotkey = String(s.overlay_hotkey || "alt+x").toLowerCase();
+      const ovPos = s.overlay_position === "top-left" ? "top-left" : "top-right";
+      const ovOpacity = Math.max(50, Math.min(100, Number(s.overlay_opacity ?? 88)));
+      const ovAutoShow = s.overlay_auto_show_in_match !== false;
+      const ovOnlyFocus = s.overlay_only_when_focused !== false;
+      const isPreviewing = Boolean(STATE.overlay?.preview);
+      const pill = getOverlayPillModel();
+      const showHkWarn = Boolean(ovEnabled && STATE.overlay?.window_attached && STATE.overlay?.hotkey_registered === false);
+      const sliderPct = ((ovOpacity - 50) / 50) * 100;
+
       return `
         <div class="settings-pane-inner">
           <div class="settings-pane-head">
             <div>
-              <h2 class="settings-pane-title">${escHtml(t("settings_overlay_title"))}</h2>
+              <div class="settings-pane-title-row">
+                <h2 class="settings-pane-title">${escHtml(t("settings_overlay_title"))}</h2>
+                <span id="overlay-status-pill" class="discord-rpc-pill ${pill.cls}">
+                  ${pill.showDot ? '<span class="rpc-pill-dot" aria-hidden="true"></span>' : ""}
+                  <span>${escHtml(pill.text)}</span>
+                </span>
+              </div>
               <p class="settings-pane-sub">${escHtml(t("settings_overlay_sub"))}</p>
             </div>
-            ${closeBtnHtml}
+            <div class="settings-pane-actions">
+              <button id="btn-overlay-preview" class="asteria-pill-btn ${isPreviewing ? "primary" : ""}" type="button">
+                ${escHtml(isPreviewing ? t("settings_overlay_preview_stop") : t("settings_overlay_preview_btn"))}
+              </button>
+              ${closeBtnHtml}
+            </div>
           </div>
 
           <section class="settings-section">
             <div class="settings-group-card">
-              <div class="settings-item-row is-soon">
+              <div class="settings-item-row">
                 <div class="settings-item-left">
                   <span class="settings-icon-box">${settingsIconSvg("overlay")}</span>
                   <div class="settings-item-copy">
-                    <div class="settings-item-title-line">
-                      <span class="setting-name">${escHtml(t("settings_overlay_row_main"))}</span>
-                      <span class="settings-status-pill soon">${escHtml(t("settings_coming_soon"))}</span>
-                    </div>
+                    <span class="setting-name">${escHtml(t("settings_overlay_row_main"))}</span>
                     <span class="setting-desc">${escHtml(t("settings_overlay_row_main_desc"))}</span>
                   </div>
                 </div>
                 <div class="settings-item-right">
-                  <label class="asteria-switch is-disabled">
-                    <input type="checkbox" disabled />
+                  <label class="asteria-switch">
+                    <input id="chk-overlay-enabled" type="checkbox" ${ovEnabled ? "checked" : ""} />
                     <span class="asteria-switch-track"></span>
                   </label>
                 </div>
               </div>
 
-              <div class="settings-item-row is-soon">
+              <div class="settings-item-row">
                 <div class="settings-item-left">
                   <span class="settings-icon-box">${settingsIconSvg("monitor")}</span>
                   <div class="settings-item-copy">
-                    <div class="settings-item-title-line">
-                      <span class="setting-name">${escHtml(t("settings_overlay_row_hud"))}</span>
-                      <span class="settings-status-pill soon">${escHtml(t("settings_coming_soon"))}</span>
-                    </div>
-                    <span class="setting-desc">${escHtml(t("settings_overlay_row_hud_desc"))}</span>
+                    <span class="setting-name">${escHtml(t("settings_overlay_row_mode"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_overlay_row_mode_desc"))}</span>
                   </div>
                 </div>
                 <div class="settings-item-right">
-                  <label class="asteria-switch is-disabled">
-                    <input type="checkbox" disabled />
+                  <div class="segmented-bar" role="group" aria-label="Overlay mode">
+                    <button class="seg-btn ${ovMode === "compact" ? "active" : ""}" data-overlay-mode="compact" type="button">${escHtml(t("settings_overlay_mode_compact"))}</button>
+                    <button class="seg-btn ${ovMode === "board" ? "active" : ""}" data-overlay-mode="board" type="button">${escHtml(t("settings_overlay_mode_board"))}</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("key")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_overlay_row_hotkey"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_overlay_row_hotkey_desc"))}</span>
+                    <span id="overlay-hotkey-feedback" class="setting-hint-warn hidden"></span>
+                    <span id="overlay-hotkey-warn" class="setting-hint-warn ${showHkWarn ? "" : "hidden"}">${escHtml(t("settings_overlay_hotkey_warn"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <div class="hotkey-recorder-group">
+                    <button
+                      id="btn-overlay-hotkey-record"
+                      class="hotkey-recorder-btn"
+                      type="button"
+                      title="${escHtml(t("settings_overlay_hotkey_click"))}"
+                    >${renderHotkeyKeycapsHtml(ovHotkey)}</button>
+                    <button
+                      id="btn-overlay-hotkey-reset"
+                      class="hotkey-reset-btn ${ovHotkey === "alt+x" ? "hidden" : ""}"
+                      type="button"
+                      title="${escHtml(t("settings_overlay_hotkey_reset_tip"))}"
+                      aria-label="${escHtml(t("settings_overlay_hotkey_reset_tip"))}"
+                    >${settingsIconSvg("refresh")}</button>
+                  </div>
+                </div>
+              </div>
+
+              ${
+                ovMode === "compact"
+                  ? `
+                    <div id="row-overlay-position" class="settings-item-row">
+                      <div class="settings-item-left">
+                        <span class="settings-icon-box">${settingsIconSvg("globe")}</span>
+                        <div class="settings-item-copy">
+                          <span class="setting-name">${escHtml(t("settings_overlay_row_position"))}</span>
+                          <span class="setting-desc">${escHtml(t("settings_overlay_row_position_desc"))}</span>
+                        </div>
+                      </div>
+                      <div class="settings-item-right">
+                        <div class="segmented-bar" role="group" aria-label="Overlay position">
+                          <button class="seg-btn ${ovPos === "top-left" ? "active" : ""}" data-overlay-pos="top-left" type="button">${escHtml(t("settings_overlay_pos_tl"))}</button>
+                          <button class="seg-btn ${ovPos === "top-right" ? "active" : ""}" data-overlay-pos="top-right" type="button">${escHtml(t("settings_overlay_pos_tr"))}</button>
+                        </div>
+                      </div>
+                    </div>
+                  `
+                  : ""
+              }
+
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("eye")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_overlay_row_opacity"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_overlay_row_opacity_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <div class="overlay-slider-wrap">
+                    <input
+                      id="rng-overlay-opacity"
+                      class="asteria-range"
+                      type="range"
+                      min="50"
+                      max="100"
+                      step="1"
+                      value="${ovOpacity}"
+                      style="background: linear-gradient(to right, var(--accent-blue) 0%, var(--accent-blue) ${sliderPct}%, var(--icon-box-bg) ${sliderPct}%, var(--icon-box-bg) 100%);"
+                    />
+                    <span id="lbl-overlay-opacity" class="overlay-opacity-val tabular-nums">${ovOpacity}%</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("monitor")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_overlay_row_size"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_overlay_row_size_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <div class="hotkey-recorder-group">
+                    <span id="lbl-overlay-size" class="settings-status-pill tabular-nums" style="font-family:var(--font-mono);">${
+                      (() => {
+                        const defW = ovMode === "board" ? 784 : 364;
+                        const curW = Number(ovMode === "board" ? s.overlay_board_width ?? defW : s.overlay_compact_width ?? defW);
+                        return `${Math.round((curW / defW) * 100)}% · ${Math.round(curW)} px`;
+                      })()
+                    }</span>
+                    <button
+                      id="btn-overlay-size-reset"
+                      class="asteria-pill-btn ${
+                        (() => {
+                          const defW = ovMode === "board" ? 784 : 364;
+                          const curW = Number(ovMode === "board" ? s.overlay_board_width ?? defW : s.overlay_compact_width ?? defW);
+                          return Math.abs(curW - defW) < 2 ? "hidden" : "";
+                        })()
+                      }"
+                      type="button"
+                    >${escHtml(t("settings_overlay_size_reset"))}</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("activity")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_overlay_row_autoshow"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_overlay_row_autoshow_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <label class="asteria-switch">
+                    <input id="chk-overlay-autoshow" type="checkbox" ${ovAutoShow ? "checked" : ""} />
+                    <span class="asteria-switch-track"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("shield")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_overlay_row_focus"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_overlay_row_focus_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <label class="asteria-switch">
+                    <input id="chk-overlay-only-focused" type="checkbox" ${ovOnlyFocus ? "checked" : ""} />
                     <span class="asteria-switch-track"></span>
                   </label>
                 </div>
@@ -2314,7 +3200,10 @@
             </div>
           </section>
 
-          <div class="settings-note-box">${escHtml(t("settings_overlay_note"))}</div>
+          <div class="settings-info-banner">
+            ${settingsIconSvg("info")}
+            <span>${escHtml(t("settings_overlay_banner"))}</span>
+          </div>
         </div>
       `;
     }
@@ -2518,11 +3407,86 @@
     }
 
     if (tab === "about") {
+      const u = STATE.update || {};
+      const uStatus = String(u.status || "idle");
+      const uVer = u.latest_version || STATE.appVersion || "1.0.0";
+      const uPill = getUpdatePillModel();
+      const autoCheck = s.auto_check_updates !== false;
+      const pct = Math.max(0, Math.min(100, Number(u.progress_pct || 0)));
+      const totalBytes = Number(u.total_bytes || u.asset_size || 0);
+
+      let uDesc = t("settings_updates_desc_idle");
+      if (uStatus === "up_to_date") uDesc = t("settings_updates_desc_up_to_date", { ver: STATE.appVersion });
+      else if (uStatus === "available") uDesc = t("settings_updates_desc_available", { ver: uVer });
+      else if (uStatus === "downloading") uDesc = t("settings_updates_desc_downloading");
+      else if (uStatus === "ready") {
+        uDesc = u.can_self_update
+          ? t("settings_updates_desc_ready", { ver: uVer })
+          : t("settings_updates_desc_ready_source", { ver: uVer });
+      } else if (uStatus === "installing") uDesc = t("settings_updates_desc_installing");
+
+      let actionButtonsHtml = "";
+      if (uStatus === "checking") {
+        actionButtonsHtml = `<button class="asteria-pill-btn" type="button" disabled>${escHtml(t("settings_updates_checking_btn"))}</button>`;
+      } else if (uStatus === "available") {
+        actionButtonsHtml = `
+          <button id="btn-update-download" class="asteria-pill-btn primary" type="button">${escHtml(t("settings_updates_download_btn", { ver: uVer }))}</button>
+          <button id="btn-update-github" class="asteria-pill-btn" type="button">${escHtml(t("settings_updates_github_btn"))}</button>
+        `;
+      } else if (uStatus === "downloading" || uStatus === "installing") {
+        actionButtonsHtml = `<button id="btn-update-github" class="asteria-pill-btn" type="button">${escHtml(t("settings_updates_github_btn"))}</button>`;
+      } else if (uStatus === "ready") {
+        actionButtonsHtml = `
+          <button id="btn-update-install" class="asteria-pill-btn primary" type="button">${escHtml(
+            u.can_self_update ? t("settings_updates_install_btn") : t("settings_updates_open_folder_btn")
+          )}</button>
+          <button id="btn-update-github" class="asteria-pill-btn" type="button">${escHtml(t("settings_updates_github_btn"))}</button>
+        `;
+      } else {
+        actionButtonsHtml = `
+          <button id="btn-update-check" class="asteria-pill-btn primary" type="button">${escHtml(t("settings_updates_check_btn"))}</button>
+          <button id="btn-update-github" class="asteria-pill-btn" type="button">${escHtml(t("settings_updates_github_btn"))}</button>
+        `;
+      }
+
+      const progressHtml =
+        uStatus === "downloading"
+          ? `
+            <div class="update-progress-wrap">
+              <div class="update-progress-track">
+                <div id="update-progress-fill" class="update-progress-fill" style="width:${pct}%;"></div>
+              </div>
+              <div class="update-progress-meta tabular-nums">
+                <span id="update-progress-bytes">${escHtml(
+                  totalBytes > 0 ? `${formatMegabytes(u.downloaded_bytes)} / ${formatMegabytes(totalBytes)}` : formatMegabytes(u.downloaded_bytes)
+                )}</span>
+                <span id="update-progress-pct">${pct}%</span>
+              </div>
+            </div>
+          `
+          : "";
+
+      const notesHtml =
+        (uStatus === "available" || uStatus === "downloading" || uStatus === "ready") && u.release_notes
+          ? `<div class="update-notes-box">${escHtml(u.release_notes)}</div>`
+          : "";
+
+      const errHtml =
+        uStatus === "error" && u.error
+          ? `<span class="update-error-line">${escHtml(u.error)}</span>`
+          : "";
+
       return `
         <div class="settings-pane-inner">
           <div class="settings-pane-head">
             <div>
-              <h2 class="settings-pane-title">${escHtml(t("settings_about_title"))}</h2>
+              <div class="settings-pane-title-row">
+                <h2 class="settings-pane-title">${escHtml(t("settings_about_title"))}</h2>
+                <span id="update-status-pill" class="discord-rpc-pill ${uPill.cls}">
+                  ${uPill.showDot ? '<span class="rpc-pill-dot" aria-hidden="true"></span>' : ""}
+                  <span>${escHtml(uPill.text)}</span>
+                </span>
+              </div>
               <p class="settings-pane-sub">${escHtml(t("settings_about_sub"))}</p>
             </div>
             ${closeBtnHtml}
@@ -2538,6 +3502,43 @@
               <div class="settings-about-sub">Valorant Companion · ${escHtml(t("settings_about_mode_val"))}</div>
             </div>
           </div>
+
+          <section class="settings-section">
+            <div class="settings-section-label">${escHtml(t("settings_updates_sec"))}</div>
+            <div class="settings-group-card">
+              <div class="settings-item-row is-column">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("download")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_updates_title"))}</span>
+                    <span class="setting-desc">${escHtml(uDesc)}</span>
+                    ${errHtml}
+                  </div>
+                </div>
+                ${progressHtml}
+                ${notesHtml}
+                <div class="update-actions-row">
+                  ${actionButtonsHtml}
+                </div>
+              </div>
+
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("refresh")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_updates_auto_label"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_updates_auto_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <label class="asteria-switch">
+                    <input id="chk-auto-check-updates" type="checkbox" ${autoCheck ? "checked" : ""} />
+                    <span class="asteria-switch-track"></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </section>
 
           <section class="settings-section">
             <div class="settings-group-card">
@@ -2739,6 +3740,210 @@
       pollDiscordRpcStatus();
     }
 
+    // Overlay Settings handlers
+    pane.querySelector("#btn-overlay-preview")?.addEventListener("click", async () => {
+      await toggleOverlayPreview();
+    });
+
+    pane.querySelector("#chk-overlay-enabled")?.addEventListener("change", async (e) => {
+      const nextVal = Boolean(e.target.checked);
+      await syncOverlaySettings(
+        { overlay_enabled: nextVal },
+        nextVal ? t("toast_overlay_on") : t("toast_overlay_off")
+      );
+    });
+
+    pane.querySelectorAll("[data-overlay-mode]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const nextMode = btn.dataset.overlayMode === "board" ? "board" : "compact";
+        await syncOverlaySettings({ overlay_mode: nextMode }, t("toast_overlay_saved"));
+        renderSettingsView();
+      });
+    });
+
+    const hkRecBtn = pane.querySelector("#btn-overlay-hotkey-record");
+    const hkResetBtn = pane.querySelector("#btn-overlay-hotkey-reset");
+    const hkFeedback = pane.querySelector("#overlay-hotkey-feedback");
+
+    const setHkFeedback = (msg) => {
+      if (!hkFeedback) return;
+      if (msg) {
+        hkFeedback.textContent = msg;
+        hkFeedback.classList.remove("hidden");
+      } else {
+        hkFeedback.textContent = "";
+        hkFeedback.classList.add("hidden");
+      }
+    };
+
+    const startHotkeyRecording = () => {
+      if (!hkRecBtn) return;
+      if (STATE.hotkeyRecording) {
+        stopHotkeyRecording(true);
+        setHkFeedback("");
+        return;
+      }
+      STATE.hotkeyRecording = true;
+      setHkFeedback("");
+      hkRecBtn.classList.add("is-recording");
+      const paintListening = (mods) => {
+        if (!mods || !mods.length) {
+          hkRecBtn.innerHTML = `<span class="hotkey-rec-dot" aria-hidden="true"></span><span>${escHtml(t("settings_overlay_hotkey_listening"))}</span>`;
+        } else {
+          const caps = mods.map((m) => `<kbd class="hotkey-keycap">${escHtml(formatHotkeyTokenLabel(m))}</kbd>`).join('<span class="hotkey-plus">+</span>');
+          hkRecBtn.innerHTML = `<span class="hotkey-rec-dot" aria-hidden="true"></span>${caps}<span class="hotkey-plus">+</span><span>...</span>`;
+        }
+      };
+      paintListening([]);
+      notifyBackendHotkeyRecording(true);
+
+      const getHeldMods = (ev) => {
+        const list = [];
+        if (ev.ctrlKey) list.push("ctrl");
+        if (ev.altKey) list.push("alt");
+        if (ev.shiftKey) list.push("shift");
+        return list;
+      };
+
+      const isModCode = (c) =>
+        c === "ControlLeft" || c === "ControlRight" ||
+        c === "AltLeft" || c === "AltRight" ||
+        c === "ShiftLeft" || c === "ShiftRight" ||
+        c === "MetaLeft" || c === "MetaRight";
+
+      const onKeyDown = async (ev) => {
+        if (!STATE.hotkeyRecording) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (ev.repeat) return;
+
+        if (ev.code === "Escape") {
+          stopHotkeyRecording(true);
+          setHkFeedback("");
+          return;
+        }
+        if (ev.metaKey || ev.code === "MetaLeft" || ev.code === "MetaRight") {
+          setHkFeedback(t("settings_overlay_hotkey_blocked"));
+          return;
+        }
+
+        const mods = getHeldMods(ev);
+        if (isModCode(ev.code)) {
+          paintListening(mods);
+          return;
+        }
+
+        const keyTok = codeToHotkeyToken(ev.code);
+        if (!keyTok) {
+          setHkFeedback(t("settings_overlay_hotkey_unsupported"));
+          return;
+        }
+        if (!mods.length && !HOTKEY_STANDALONE_TOKENS.has(keyTok)) {
+          setHkFeedback(t("settings_overlay_hotkey_need_mod"));
+          return;
+        }
+
+        const combo = [...mods, keyTok].join("+");
+        if (HOTKEY_BLOCKED_COMBOS.has(combo)) {
+          setHkFeedback(t("settings_overlay_hotkey_blocked"));
+          return;
+        }
+
+        setHkFeedback("");
+        stopHotkeyRecording(false);
+        const label = formatOverlayHotkeyLabel(combo);
+        await syncOverlaySettings({ overlay_hotkey: combo }, t("toast_overlay_hotkey_saved", { hotkey: label }));
+      };
+
+      const onKeyUp = (ev) => {
+        if (!STATE.hotkeyRecording) return;
+        paintListening(getHeldMods(ev));
+      };
+
+      const onPointerDown = (ev) => {
+        if (!STATE.hotkeyRecording) return;
+        if (hkRecBtn.contains(ev.target)) return;
+        stopHotkeyRecording(true);
+        setHkFeedback("");
+      };
+
+      const onWindowBlur = () => {
+        if (!STATE.hotkeyRecording) return;
+        stopHotkeyRecording(true);
+        setHkFeedback("");
+      };
+
+      window.addEventListener("keydown", onKeyDown, true);
+      window.addEventListener("keyup", onKeyUp, true);
+      window.addEventListener("mousedown", onPointerDown, true);
+      window.addEventListener("blur", onWindowBlur);
+
+      STATE.hotkeyRecorderCleanup = () => {
+        window.removeEventListener("keydown", onKeyDown, true);
+        window.removeEventListener("keyup", onKeyUp, true);
+        window.removeEventListener("mousedown", onPointerDown, true);
+        window.removeEventListener("blur", onWindowBlur);
+      };
+    };
+
+    hkRecBtn?.addEventListener("click", startHotkeyRecording);
+    hkResetBtn?.addEventListener("click", async () => {
+      stopHotkeyRecording(false);
+      setHkFeedback("");
+      await syncOverlaySettings({ overlay_hotkey: "alt+x" }, t("toast_overlay_hotkey_saved", { hotkey: "Alt + X" }));
+    });
+
+    pane.querySelectorAll("[data-overlay-pos]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const nextPos = btn.dataset.overlayPos === "top-left" ? "top-left" : "top-right";
+        await syncOverlaySettings({ overlay_position: nextPos }, t("toast_overlay_saved"));
+        renderSettingsView();
+      });
+    });
+
+    const ovRange = pane.querySelector("#rng-overlay-opacity");
+    const ovRangeLbl = pane.querySelector("#lbl-overlay-opacity");
+    if (ovRange) {
+      const paintSlider = (val) => {
+        const pct = ((Number(val) - 50) / 50) * 100;
+        ovRange.style.background = `linear-gradient(to right, var(--accent-blue) 0%, var(--accent-blue) ${pct}%, var(--icon-box-bg) ${pct}%, var(--icon-box-bg) 100%)`;
+        if (ovRangeLbl) ovRangeLbl.textContent = `${val}%`;
+      };
+      ovRange.addEventListener("input", (e) => {
+        const val = Math.max(50, Math.min(100, Number(e.target.value || 88)));
+        paintSlider(val);
+        clearTimeout(STATE.overlayOpacityTimer);
+        STATE.overlayOpacityTimer = setTimeout(() => {
+          syncOverlaySettings({ overlay_opacity: val }, "");
+        }, 60);
+      });
+      ovRange.addEventListener("change", async (e) => {
+        clearTimeout(STATE.overlayOpacityTimer);
+        const val = Math.max(50, Math.min(100, Number(e.target.value || 88)));
+        paintSlider(val);
+        await syncOverlaySettings({ overlay_opacity: val }, "");
+      });
+    }
+
+    pane.querySelector("#btn-overlay-size-reset")?.addEventListener("click", async () => {
+      const ovMode = STATE.settings?.overlay_mode === "board" ? "board" : "compact";
+      const patch = ovMode === "board" ? { overlay_board_width: 784 } : { overlay_compact_width: 364 };
+      await syncOverlaySettings(patch, t("toast_overlay_size_reset"));
+      renderSettingsView();
+    });
+
+    pane.querySelector("#chk-overlay-autoshow")?.addEventListener("change", async (e) => {
+      await syncOverlaySettings({ overlay_auto_show_in_match: Boolean(e.target.checked) }, t("toast_overlay_saved"));
+    });
+
+    pane.querySelector("#chk-overlay-only-focused")?.addEventListener("change", async (e) => {
+      await syncOverlaySettings({ overlay_only_when_focused: Boolean(e.target.checked) }, t("toast_overlay_saved"));
+    });
+
+    if (STATE.settingsTab === "overlay" && !STATE.settingsQuery.trim()) {
+      pollOverlayStatus();
+    }
+
     pane.querySelector("#sel-region")?.addEventListener("change", async (e) => {
       await saveSettingsPatch({ region: e.target.value || "auto" }, t("toast_settings_saved"));
       await refreshAllData(false);
@@ -2787,9 +3992,27 @@
     pane.querySelector("#btn-settings-clear-cache")?.addEventListener("click", async () => {
       await refreshAllData(true);
     });
+
+    // GitHub Auto-Updater handlers (Settings -> About)
+    pane.querySelector("#btn-update-check")?.addEventListener("click", triggerUpdateCheck);
+    pane.querySelector("#btn-update-download")?.addEventListener("click", triggerUpdateDownload);
+    pane.querySelector("#btn-update-install")?.addEventListener("click", triggerUpdateInstall);
+    pane.querySelector("#btn-update-github")?.addEventListener("click", openUpdateReleasePage);
+    pane.querySelector("#chk-auto-check-updates")?.addEventListener("change", async (e) => {
+      const nextVal = Boolean(e.target.checked);
+      await saveSettingsPatch(
+        { auto_check_updates: nextVal },
+        nextVal ? t("toast_update_auto_on") : t("toast_update_auto_off")
+      );
+    });
+    if (STATE.settingsTab === "about" && !STATE.settingsQuery.trim()) {
+      pollUpdateStatus();
+      ensureUpdatePolling();
+    }
   }
 
   function renderSettingsView() {
+    if (STATE.hotkeyRecording) stopHotkeyRecording(true);
     const container = document.getElementById("view-container");
     container.classList.add("is-settings-view");
     const s = STATE.settings || {};
@@ -2815,7 +4038,7 @@
         label: t("settings_grp_interface"),
         items: [
           { id: "appearance", label: t("settings_nav_appearance"), icon: "palette" },
-          { id: "overlay", label: t("settings_nav_overlay"), icon: "overlay", soon: true },
+          { id: "overlay", label: t("settings_nav_overlay"), icon: "overlay" },
         ],
       },
       {
@@ -3234,6 +4457,7 @@
 
   // ==================== NAVIGATION & POLLING ====================
   function navigateTo(view, opts = {}) {
+    if (STATE.hotkeyRecording) stopHotkeyRecording(true);
     const pushHistory = opts.pushHistory !== false;
     if (view !== "settings") {
       STATE.lastNonSettingsView = view;
@@ -3306,12 +4530,16 @@
       STATE.settings = boot.settings;
       STATE.diagnostics = boot.diagnostics;
       if (boot.discord_rpc) STATE.discordRpc = boot.discord_rpc;
+      if (boot.overlay) STATE.overlay = boot.overlay;
+      if (boot.update) STATE.update = boot.update;
       STATE.liveData = live;
       STATE.liveSignature = JSON.stringify(live);
       STATE.profileData = profile;
       STATE.lastSyncAt = new Date();
       applyCurrentTheme();
       updateRailAndHeader();
+      updateDockUpdatePill();
+      ensureUpdatePolling();
       navigateTo(STATE.view, { pushHistory: false });
       if (showToast) showSnackbar(t("toast_refreshed"));
     } catch (err) {
@@ -3340,6 +4568,8 @@
     document.getElementById("rail-player-btn")?.addEventListener("click", jumpStats);
 
     document.getElementById("btn-refresh")?.addEventListener("click", () => refreshAllData(true));
+    document.getElementById("btn-dock-update")?.addEventListener("click", () => navigateToSettings("about"));
+    document.getElementById("btn-dock-overlay")?.addEventListener("click", () => navigateToSettings("overlay"));
 
     document.getElementById("btn-lang-toggle")?.addEventListener("click", async () => {
       const nextLang = lang() === "en" ? "es" : "en";
@@ -3377,6 +4607,15 @@
         pollDiscordRpcStatus();
       }
     }, 3000);
+    STATE.overlayStatusTimer = setInterval(() => {
+      if (STATE.view === "settings" && STATE.settingsTab === "overlay" && !STATE.settingsQuery.trim()) {
+        pollOverlayStatus();
+      }
+    }, 2500);
+    // Pick up the silent startup GitHub Releases check shortly after launch
+    setTimeout(() => {
+      pollUpdateStatus();
+    }, 5500);
   }
 
   document.addEventListener("DOMContentLoaded", init);
