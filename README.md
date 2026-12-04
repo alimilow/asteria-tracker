@@ -1,33 +1,24 @@
 # Asteria Tracker
 
-Tracker de escritorio independiente para **Valorant** construido con **Python + Edge WebView2 (`pywebview`) + HTML/CSS/JS Vanilla**, con diseño **Framed Dark / Light**, iconos oficiales de rangos/agentes/mapas y detección en vivo en modo **solo lectura**.
+A standalone desktop companion and live match tracker for **Valorant**, built with **Python + Edge WebView2 (`pywebview`) + Vanilla HTML/CSS/JS**. Designed with a clean **Framed Dark / Light** interface, official rank/agent/map artwork, live lobby and match detection, an external in-game overlay, Discord Rich Presence, and built-in GitHub auto-updates.
 
-## Características principales
+## Features
 
-- **Partida en Vivo:** Detección automática en **Lobby / Cola**, **Selección de Agente**, **Partida en Curso**, **Campo de Tiro / Entrenamiento** y **todos los modos oficiales** (Competitivo, Normal, Swiftplay, Spike Rush, Deathmatch, Team Deathmatch, Escaramuza / Skirmish, Escalada, Replicación, Pelea de Nieve, Retake, Knockout, Gauntlet y Partidas Personalizadas).
-- **Análisis de sala y parties:** Rango actual, peak rank, récord del acto, forma reciente (últimas 5 partidas), rango promedio por equipo y detección de parties.
-- **Mis Stats y Buscador de Jugadores:** KPIs, distribución de impactos (cabeza / cuerpo / piernas), gráfica interactiva de tendencia de RR, mejores agentes/mapas e historial filtrable por modo y acto.
-- **Discord Rich Presence:** Integración no bloqueante con branding de Asteria Tracker, estado en vivo (Lobby, Selección, En Partida, rango y marcador opcional) y **apagado automático cuando Valorant no está abierto**.
-- **In-Game Overlay (100% Vanguard-safe):** Ventana externa click-through de WebView2 sin hooks ni inyección gráfica, con dos modos (**Compact HUD** en esquina y **Match Board** centrado), **atajo global grabable** (`RegisterHotKey`), opacidad y posición ajustables, ajuste automático de tamaño entre Lobby y Partida, **redimensionado libre desde esquinas/bordes** en Vista Previa y auto-visibilidad en partida.
-- **Auto-Updater integrado con GitHub Releases:** Comprobación automática al iniciar, descarga con barra de progreso, verificación criptográfica `SHA-256` + encabezado PE (`MZ`) y actualización/reinicio en un clic desde **Ajustes → Acerca de** o desde el dock inferior.
-- **Ventana sin bordes redimensionable:** Ajuste fluido desde las 8 direcciones (esquinas y bordes) manteniendo el estilo Framed Dark / Light.
-- **Personalización:** Interfaz bilingüe (**Español / Inglés**), tema oscuro/claro, paletas de acento personalizables y modo vista previa/demo.
+- **Live Match Tracking:** Automatic detection across **Lobby / Queue**, **Agent Select**, **In Match**, **The Range / Practice**, and **all Valorant game modes** (Competitive, Unrated, Swiftplay, Spike Rush, Deathmatch, Team Deathmatch, Skirmish, Escalation, Replication, Snowball Fight, Retake, Knockout, Gauntlet, and Custom Games).
+- **Match & Party Analytics:** Current rank, Peak Rank, current act record, recent 5-match form, average team/lobby rank, and premade party detection.
+- **My Stats & Player Search:** Performance KPIs (Winrate, K/D, ACS, ADR, HS%), hit distribution (head / body / legs), interactive RR trend chart, top agents and maps, and match history filterable by game mode and act.
+- **External In-Game Overlay:** Lightweight external click-through Edge WebView2 HUD with two modes (**Compact HUD** and centered **Match Board**), recordable global toggle hotkey (`RegisterHotKey`), live opacity and position controls, automatic Lobby-to-Match height adjustment, interactive corner/edge resizing in Preview Mode, and automatic visibility in match.
+- **Discord Rich Presence:** Non-blocking background integration with Asteria Tracker branding, live game state (Lobby, Agent Select, In Match, optional live rank and score), and automatic disconnect when Valorant is closed.
+- **Built-in GitHub Auto-Updater:** Automatic startup update checks, streaming download with live progress, PE & `SHA-256` verification, and one-click update and restart from **Settings → About** or the bottom dock indicator.
+- **Refined Desktop Experience:** Frameless 8-way resizable window, custom styled dropdown menus, bilingual UI (**English / Spanish**), Dark and Light themes, customizable accent palettes, and a Demo / Preview mode.
 
-## Seguridad y Vanguard
+## Getting Started
 
-Asteria Tracker funciona como una ventana independiente de escritorio (Edge WebView2):
-- **Sin hooks ni inyección** en DirectX/Vulkan ni en el proceso de Valorant (el In-Game Overlay es una ventana externa `WS_EX_TRANSPARENT` gestionada por Windows DWM).
-- **Cero acceso** a `C:\Riot Games\VALORANT`, `ShooterGame.log` o memoria del juego.
-- **Solo lectura** sobre la API local de Riot Client (`%LOCALAPPDATA%\Riot Games\Riot Client\Config\lockfile`).
-- **Sin automatización:** nunca envía acciones de selección/instalock ni modifica paquetes.
+### Option 1: Portable Windows Executable (Recommended)
+Download `AsteriaTracker.exe` from the **[Releases](https://github.com/alimilow/asteria-tracker/releases)** page and launch it directly on Windows 10/11 — no installation required.
 
-## Cómo ejecutarlo
-
-### Opción 1: Ejecutable portable (Windows)
-Descarga `AsteriaTracker.exe` desde la sección **Releases** del repositorio y ábrelo directamente.
-
-### Opción 2: Desde el código fuente
-Requisitos: **Python 3.12** en Windows (con Edge WebView2).
+### Option 2: Run from Source
+Requirements: **Python 3.12** on Windows (with Microsoft Edge WebView2 Runtime).
 
 ```powershell
 python -m venv .venv
@@ -35,23 +26,27 @@ python -m venv .venv
 .\.venv\Scripts\python.exe main.py
 ```
 
-Atajos incluidos:
-- **Sin ventana de consola:** doble clic en `AsteriaTracker.vbs`.
-- **Con consola o flags (`--web`, `--check`):** ejecuta `AsteriaTracker.bat`.
+Included launchers:
+- **No console window:** double-click `AsteriaTracker.vbs`.
+- **With console or flags (`--web`, `--check`):** run `AsteriaTracker.bat`.
 
-## Compilar `.exe` y correr pruebas
+## Building `.exe` & Running Tests
 
 ```powershell
-# Pruebas unitarias
+# Run unit tests
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
-# Compilar ejecutable en dist\AsteriaTracker.exe
+# Build standalone executable at dist\AsteriaTracker.exe
 .\build_exe.bat
 ```
 
-## Opcional: API Key gratuita de HenrikDev
+## Optional: Free HenrikDev API Key
 
-Para buscar cualquier jugador (`Nombre#TAG`), revelar nombres en modo streamer o consultar tus estadísticas con Valorant cerrado:
-1. Abre **Ajustes → HenrikDev API**.
-2. Consigue una clave gratuita en el Discord oficial de HenrikDev (`discord.gg/X3GaVkX2YN`, canal `#get-a-key`, opción `VALORANT (Basic Key)`).
-3. Pégala en Asteria Tracker y pulsa **Probar** y **Guardar**.
+To search any player (`Name#TAG`), reveal streamer-mode hidden names locally, or inspect your stats while Valorant is closed:
+1. Open **Settings → HenrikDev API**.
+2. Request a free Basic Key on the official HenrikDev Discord (`discord.gg/X3GaVkX2YN`, `#get-a-key` channel, choose `VALORANT (Basic Key)`).
+3. Paste your key into Asteria Tracker, then click **Test** and **Save**.
+
+---
+
+<sub>*Note: This project was developed with the assistance of AI tools.*</sub>
