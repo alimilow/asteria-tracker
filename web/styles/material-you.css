@@ -163,6 +163,36 @@ button {
   filter: brightness(1.08);
 }
 
+.asteria-pill-btn.danger {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.28);
+  color: #F87171;
+}
+
+.asteria-pill-btn.danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #FCA5A5;
+}
+
+html[data-theme="light"] .asteria-pill-btn.danger {
+  background: rgba(220, 38, 38, 0.08);
+  border-color: rgba(220, 38, 38, 0.24);
+  color: #B91C1C;
+}
+
+html[data-theme="light"] .asteria-pill-btn.danger:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.14);
+  border-color: rgba(220, 38, 38, 0.36);
+  color: #991B1B;
+}
+
+.asteria-pill-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
 .m3-icon-btn {
   width: 34px;
   height: 34px;

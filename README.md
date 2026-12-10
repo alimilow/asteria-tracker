@@ -34,6 +34,7 @@
 - **My Stats & Player Search:** Performance KPIs (Winrate, K/D, ACS, ADR, HS%), hit distribution (head / body / legs), interactive RR trend chart, top agents and maps, and match history filterable by game mode and act.
 - **External In-Game Overlay:** Lightweight external click-through Edge WebView2 HUD with two modes (**Compact HUD** and centered **Match Board**), recordable global toggle hotkey (`RegisterHotKey`), live opacity and position controls, automatic Lobby-to-Match height adjustment, interactive corner/edge resizing in Preview Mode, and automatic visibility in match.
 - **Discord Rich Presence:** Non-blocking background integration with Asteria Tracker branding, live game state (Lobby, Agent Select, In Match, optional live rank and score), and automatic disconnect when Valorant is closed.
+- **Background Mode & System Tray:** Runs smoothly in the Windows system tray when closed or minimized, keeping In-Game Overlay, Discord RPC, and Riot Client live detection active with quick tray toggles, optional **Launch on Windows startup**, `--background` silent launch, and single-instance window reopening.
 - **Built-in GitHub Auto-Updater:** Automatic startup update checks, streaming download with live progress, PE & `SHA-256` verification, and one-click update and restart from **Settings → About** or the bottom dock indicator.
 - **Refined Desktop Experience:** Frameless 8-way resizable window, custom styled dropdown menus, bilingual UI (**English / Spanish**), Dark and Light themes, customizable accent palettes, and a Demo / Preview mode.
 
@@ -53,7 +54,7 @@ python -m venv .venv
 
 Included launchers:
 - **No console window:** double-click `AsteriaTracker.vbs`.
-- **With console or flags (`--web`, `--check`):** run `AsteriaTracker.bat`.
+- **With console or flags (`--background`, `--web`, `--check`):** run `AsteriaTracker.bat`.
 
 ## Building `.exe` & Running Tests
 

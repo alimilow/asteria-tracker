@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import APP_NAME, __version__
 from .assets_service import AssetsService
+from .background_manager import BackgroundManager
 from .config import add_recent_search, get_resource_root, load_settings, update_settings
 from .demo_data import get_demo_live, get_demo_profile, get_demo_search_player
 from .discord_rpc import DiscordRPCManager
@@ -41,6 +42,16 @@ _OVERLAY_SETTING_KEYS = {
     "reveal_hidden_names",
 }
 
+_BACKGROUND_SETTING_KEYS = {
+    "run_in_background",
+    "minimize_to_tray",
+    "start_with_windows",
+    "start_minimized",
+    "language",
+    "overlay_enabled",
+    "discord_rpc_enabled",
+}
+
 
 class AsteriaBackend:
     """Coordinates configuration, Valorant assets, read-only Riot sync, HenrikDev, Discord RPC, Overlay, and demo fallback."""
@@ -54,6 +65,9 @@ class AsteriaBackend:
         discord_presence_factory: Any = None,
         start_overlay: bool = False,
         overlay_win32_adapter: Any = None,
+        start_tray: bool = False,
+        tray_adapter: Any = None,
+        startup_registry: Any = None,
         updater: UpdateManager | None = None,
     ) -> None:
         self.root_dir = get_resource_root()
@@ -62,7 +76,8 @@ class AsteriaBackend:
         self.assets = AssetsService()
         self.henrik = HenrikClient(self.assets)
         self.riot = RiotLocalClient(self.assets, henrik=self.henrik)
-        ensure_assets_icons(self.web_dir / "assets")
+        ico_path, _ = ensure_assets_icons(self.web_dir / "assets")
+        self._ui_sync_cb: Any = None
 
         init_settings = load_settings(self.settings_path)
         self.discord_rpc = DiscordRPCManager(
@@ -97,19 +112,60 @@ class AsteriaBackend:
         self.updater = updater or UpdateManager(
             auto_check=bool(init_settings.get("auto_check_updates", True)),
         )
+        self.background = BackgroundManager(
+            run_in_background=bool(init_settings.get("run_in_background", True)),
+            minimize_to_tray=bool(init_settings.get("minimize_to_tray", False)),
+            start_with_windows=bool(init_settings.get("start_with_windows", False)),
+            start_minimized=bool(init_settings.get("start_minimized", False)),
+            language=str(init_settings.get("language", "es")),
+            overlay_enabled=bool(init_settings.get("overlay_enabled", False)),
+            discord_rpc_enabled=bool(init_settings.get("discord_rpc_enabled", False)),
+            icon_path=ico_path,
+            tray_adapter=tray_adapter,
+            startup_registry=startup_registry,
+        )
+        self.background.bind_handlers(
+            on_toggle_overlay=self._tray_toggle_overlay,
+            on_toggle_discord_rpc=self._tray_toggle_discord_rpc,
+        )
         if start_discord_rpc and init_settings.get("discord_rpc_enabled", False):
             self.discord_rpc.start()
         if start_overlay:
             self.overlay.start()
+        if start_tray:
+            self.background.start()
+
+    def set_ui_sync_callback(self, callback: Any) -> None:
+        self._ui_sync_cb = callback
+
+    def _notify_ui_sync(self) -> None:
+        cb = self._ui_sync_cb
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def _tray_toggle_overlay(self) -> None:
+        settings = load_settings(self.settings_path)
+        self.save_settings({"overlay_enabled": not bool(settings.get("overlay_enabled", False))})
+        self._notify_ui_sync()
+
+    def _tray_toggle_discord_rpc(self) -> None:
+        settings = load_settings(self.settings_path)
+        self.save_settings({"discord_rpc_enabled": not bool(settings.get("discord_rpc_enabled", False))})
+        self._notify_ui_sync()
 
     def _persist_overlay_size(self, mode: str, width: int) -> None:
         key = "overlay_board_width" if mode == "board" else "overlay_compact_width"
         update_settings({key: int(width)}, self.settings_path)
 
     def _poll_real_live_for_rpc(self) -> dict[str, Any] | None:
-        """Read-only Riot Client state poll shared by Discord RPC and In-Game Overlay."""
+        """Read-only Riot Client state poll shared by Discord RPC, In-Game Overlay, and Tray."""
         settings = load_settings(self.settings_path)
-        return self.riot.get_live_match(settings)
+        live = self.riot.get_live_match(settings)
+        self.background.update_live_state(live)
+        return live
 
     def _build_overlay_preview_live(self) -> dict[str, Any]:
         """Provide Preview Mode demo match payload for live Overlay previewing."""
@@ -120,19 +176,33 @@ class AsteriaBackend:
         reveal_hidden = bool(settings.get("reveal_hidden_names", True))
         return get_demo_live(scenario, demo_tier, self.assets, reveal_hidden_names=reveal_hidden)
 
-    def start_background_services(self) -> None:
-        """Start optional background integrations (Discord RPC, In-Game Overlay, and GitHub Auto-Updater)."""
+    def start_background_services(self, *, start_tray: bool = True) -> None:
+        """Start optional background integrations (System Tray, Discord RPC, In-Game Overlay, and Auto-Updater)."""
         settings = load_settings(self.settings_path)
+        if start_tray:
+            self.background.start()
         if settings.get("discord_rpc_enabled", False):
             self.discord_rpc.start()
         self.overlay.start()
         self.updater.start_background_check(delay_seconds=3.5)
 
     def shutdown(self) -> None:
-        """Cleanly stop background services, unregister overlay hotkey, and close Discord IPC."""
+        """Cleanly stop background services, remove tray icon, unregister overlay hotkey, and close Discord IPC."""
+        self.background.shutdown()
         self.updater.stop()
         self.overlay.shutdown()
         self.discord_rpc.stop()
+
+    def get_background_status(self) -> dict[str, Any]:
+        return self.background.get_status()
+
+    def hide_to_background(self) -> dict[str, Any]:
+        ok = self.background.request_hide_window()
+        return {"ok": ok, "background": self.get_background_status()}
+
+    def quit_application(self) -> dict[str, Any]:
+        ok = self.background.request_quit_app()
+        return {"ok": ok, "background": self.get_background_status()}
 
     def get_update_status(self) -> dict[str, Any]:
         return self.updater.get_status()
@@ -187,6 +257,7 @@ class AsteriaBackend:
             "diagnostics": self.riot.get_diagnostics(settings),
             "discord_rpc": self.get_discord_rpc_status(),
             "overlay": self.get_overlay_status(),
+            "background": self.get_background_status(),
             "update": self.get_update_status(),
             "rank_tiers": self.assets.get_all_representative_tiers(),
         }
@@ -204,6 +275,7 @@ class AsteriaBackend:
         live = self.riot.get_live_match(settings)
         self.discord_rpc.update_from_live(live)
         self.overlay.update_from_live(live)
+        self.background.update_live_state(live)
         if live and (
             live.get("state") in ("INGAME", "PREGAME")
             or (live.get("state") == "MENUS" and scenario_override is None)
@@ -315,6 +387,17 @@ class AsteriaBackend:
                 language=str(updated.get("language", "es")),
                 accent_color=accent_color,
             )
+        if patch and any(k in _BACKGROUND_SETTING_KEYS for k in patch):
+            self.background.configure(
+                run_in_background=bool(updated.get("run_in_background", True)),
+                minimize_to_tray=bool(updated.get("minimize_to_tray", False)),
+                start_with_windows=bool(updated.get("start_with_windows", False)),
+                start_minimized=bool(updated.get("start_minimized", False)),
+                language=str(updated.get("language", "es")),
+                overlay_enabled=bool(updated.get("overlay_enabled", False)),
+                discord_rpc_enabled=bool(updated.get("discord_rpc_enabled", False)),
+                sync_startup=("start_with_windows" in patch or "start_minimized" in patch),
+            )
         if patch and "auto_check_updates" in patch:
             self.updater.configure(auto_check=bool(updated.get("auto_check_updates", True)))
         return {
@@ -322,6 +405,7 @@ class AsteriaBackend:
             "diagnostics": self.riot.get_diagnostics(updated),
             "discord_rpc": self.get_discord_rpc_status(),
             "overlay": self.get_overlay_status(),
+            "background": self.get_background_status(),
             "update": self.get_update_status(),
         }
 
@@ -438,6 +522,8 @@ class AsteriaServer:
                         self._send_json(backend.get_discord_rpc_status())
                     elif path == "/api/overlay":
                         self._send_json(backend.get_overlay_status())
+                    elif path == "/api/background":
+                        self._send_json(backend.get_background_status())
                     elif path == "/api/update":
                         self._send_json(backend.get_update_status())
                     elif path == "/api/overlay/snapshot":
@@ -467,6 +553,10 @@ class AsteriaServer:
                     elif path == "/api/overlay/recording":
                         st = backend.set_overlay_recording(bool(body.get("recording", False)))
                         self._send_json({"overlay": st})
+                    elif path == "/api/background/hide":
+                        self._send_json(backend.hide_to_background())
+                    elif path == "/api/background/quit":
+                        self._send_json(backend.quit_application())
                     elif path == "/api/update/check":
                         st = backend.check_for_updates(async_run=True)
                         self._send_json({"update": st})

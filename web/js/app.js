@@ -77,6 +77,20 @@
       auto_check_updates: true,
       error: "",
     },
+    background: {
+      status: "ready",
+      run_in_background: true,
+      minimize_to_tray: false,
+      start_with_windows: false,
+      start_minimized: false,
+      tray_active: false,
+      tray_supported: false,
+      startup_supported: false,
+      window_hidden: false,
+      can_hide: false,
+      can_quit: false,
+      startup_error: "",
+    },
     settingsTab: "account",
     settingsQuery: "",
     liveData: null,
@@ -97,6 +111,7 @@
     livePollInFlight: false,
     discordPollInFlight: false,
     overlayPollInFlight: false,
+    backgroundPollInFlight: false,
     updatePollInFlight: false,
     updateManualCheckPending: false,
     overlayOpacityTimer: null,
@@ -108,6 +123,7 @@
     updatePollTimer: null,
     snackTimer: null,
     isMaximized: false,
+    windowHidden: false,
   };
 
   function splitRiotId(raw) {
@@ -547,6 +563,20 @@
     syncMaxButtonIcons();
   };
 
+  window.__asteriaWindowVisibilityChanged = (visible) => {
+    STATE.windowHidden = !Boolean(visible);
+    if (visible) {
+      syncStateAfterTrayChange();
+      if (STATE.view === "live") {
+        pollLiveOnce();
+      }
+    }
+  };
+
+  window.__asteriaBackgroundSync = () => {
+    syncStateAfterTrayChange();
+  };
+
   function revealWindowControlsIfNative() {
     const box = document.getElementById("win-controls");
     const resizeHandles = document.getElementById("win-resize-handles");
@@ -788,7 +818,12 @@
     const minBtn = document.getElementById("btn-win-min");
     if (minBtn) minBtn.title = t("win_minimize");
     const closeBtn = document.getElementById("btn-win-close");
-    if (closeBtn) closeBtn.title = t("win_close");
+    if (closeBtn) {
+      const bgClose = STATE.settings?.run_in_background !== false && STATE.background?.tray_active;
+      const closeLbl = bgClose ? t("win_close_bg") : t("win_close");
+      closeBtn.title = closeLbl;
+      closeBtn.setAttribute("aria-label", closeLbl);
+    }
     syncMaxButtonIcons();
 
     const playerEyebrow = document.getElementById("player-modal-eyebrow");
@@ -1532,6 +1567,143 @@
     }
   }
 
+  function getBackgroundPillModel() {
+    const bg = STATE.background || {};
+    const enabled = STATE.settings ? STATE.settings.run_in_background !== false : bg.run_in_background !== false;
+    if (!enabled || bg.status === "disabled") {
+      return {
+        cls: "is-disabled",
+        showDot: false,
+        text: t("settings_bg_status_disabled"),
+      };
+    }
+    if (bg.tray_active || bg.status === "active") {
+      return {
+        cls: "is-connected",
+        showDot: true,
+        text: t("settings_bg_status_active"),
+      };
+    }
+    return {
+      cls: "is-standby",
+      showDot: true,
+      text: t("settings_bg_status_ready"),
+    };
+  }
+
+  function syncBackgroundStatusDom() {
+    const pill = document.getElementById("background-status-pill");
+    if (pill) {
+      const model = getBackgroundPillModel();
+      pill.className = `discord-rpc-pill ${model.cls}`;
+      pill.innerHTML = `${model.showDot ? '<span class="rpc-pill-dot" aria-hidden="true"></span>' : ""}<span>${escHtml(model.text)}</span>`;
+    }
+    const closeBtn = document.getElementById("btn-win-close");
+    if (closeBtn) {
+      const bgClose = STATE.settings?.run_in_background !== false && STATE.background?.tray_active;
+      const closeLbl = bgClose ? t("win_close_bg") : t("win_close");
+      closeBtn.title = closeLbl;
+      closeBtn.setAttribute("aria-label", closeLbl);
+    }
+  }
+
+  async function pollBackgroundStatus() {
+    if (STATE.backgroundPollInFlight) return;
+    STATE.backgroundPollInFlight = true;
+    try {
+      let data = null;
+      if (window.pywebview?.api?.get_background_status) {
+        data = await window.pywebview.api.get_background_status();
+      } else {
+        data = await apiGet("/api/background");
+      }
+      if (data && typeof data === "object") {
+        STATE.background = data;
+        syncBackgroundStatusDom();
+      }
+    } catch (_) {
+      // Quietly tolerate transient status fetch hiccup
+    } finally {
+      STATE.backgroundPollInFlight = false;
+    }
+  }
+
+  async function syncBackgroundSettings(patch, toastMsg) {
+    try {
+      let res = null;
+      if (window.pywebview?.api?.set_background_settings) {
+        res = await window.pywebview.api.set_background_settings(patch);
+      } else {
+        res = await apiPost("/api/settings", patch);
+      }
+      if (res?.settings) STATE.settings = res.settings;
+      if (res?.diagnostics) STATE.diagnostics = res.diagnostics;
+      if (res?.background) STATE.background = res.background;
+      if (res?.overlay) STATE.overlay = res.overlay;
+      if (res?.discord_rpc) STATE.discordRpc = res.discord_rpc;
+      syncBackgroundStatusDom();
+      const errMsg = res?.background?.startup_error;
+      if (errMsg) {
+        showSnackbar(errMsg);
+      } else if (toastMsg) {
+        showSnackbar(toastMsg);
+      }
+      return res;
+    } catch (err) {
+      showSnackbar(err?.message || String(err));
+      return null;
+    }
+  }
+
+  async function syncStateAfterTrayChange() {
+    try {
+      const boot = await apiGet("/api/bootstrap");
+      if (boot?.settings) STATE.settings = boot.settings;
+      if (boot?.diagnostics) STATE.diagnostics = boot.diagnostics;
+      if (boot?.discord_rpc) STATE.discordRpc = boot.discord_rpc;
+      if (boot?.overlay) STATE.overlay = boot.overlay;
+      if (boot?.background) STATE.background = boot.background;
+      if (boot?.update) STATE.update = boot.update;
+      syncDiscordRpcPillDom();
+      syncOverlayStatusDom();
+      syncBackgroundStatusDom();
+      updateDockUpdatePill();
+      if (STATE.view === "settings" && !STATE.settingsQuery.trim()) {
+        renderSettingsView();
+      }
+    } catch (_) {}
+  }
+
+  async function triggerHideToBackground() {
+    try {
+      let res = null;
+      if (window.pywebview?.api?.hide_to_background) {
+        res = await window.pywebview.api.hide_to_background();
+      } else {
+        res = await apiPost("/api/background/hide", {});
+      }
+      if (res?.background) STATE.background = res.background;
+      if (!res?.ok) {
+        showSnackbar(t("toast_bg_unavailable"));
+      }
+    } catch (_) {
+      showSnackbar(t("toast_bg_unavailable"));
+    }
+  }
+
+  async function triggerQuitApp() {
+    try {
+      if (window.pywebview?.api?.quit_app) {
+        await window.pywebview.api.quit_app();
+      } else {
+        const res = await apiPost("/api/background/quit", {});
+        if (!res?.ok) showSnackbar(t("toast_bg_unavailable"));
+      }
+    } catch (_) {
+      showSnackbar(t("toast_bg_unavailable"));
+    }
+  }
+
   async function saveSettingsPatch(patch, toastMsg) {
     try {
       const res = await apiPost("/api/settings", patch);
@@ -1539,10 +1711,12 @@
       STATE.diagnostics = res.diagnostics;
       if (res.discord_rpc) STATE.discordRpc = res.discord_rpc;
       if (res.overlay) STATE.overlay = res.overlay;
+      if (res.background) STATE.background = res.background;
       applyCurrentTheme();
       updateRailAndHeader();
       syncDiscordRpcPillDom();
       syncOverlayStatusDom();
+      syncBackgroundStatusDom();
       if (toastMsg) showSnackbar(toastMsg);
       return res;
     } catch (err) {
@@ -2927,6 +3101,7 @@
       sun: '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path>',
       refresh: '<polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>',
       download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line>',
+      background: '<rect x="3" y="4" width="18" height="12" rx="2"></rect><path d="M7 20h10"></path><path d="M12 16v4"></path><circle cx="17" cy="10" r="1.5" fill="currentColor"></circle>',
     };
     return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${map[kind] || map.info}</svg>`;
   }
@@ -2975,6 +3150,8 @@
         { tab: "henrik", icon: "key", title: t("settings_henrik_key"), desc: t("settings_henrik_key_desc"), keywords: "henrik api key clave token search" },
         { tab: "discord", icon: "discord", title: t("settings_discord_row_rpc"), desc: t("settings_discord_row_rpc_desc"), keywords: "discord rpc rich presence actividad estado" },
         { tab: "discord", icon: "activity", title: t("settings_discord_row_rank"), desc: t("settings_discord_row_rank_desc"), keywords: "discord rpc rank score rango marcador mapa" },
+        { tab: "background", icon: "background", title: t("settings_bg_row_enabled"), desc: t("settings_bg_row_enabled_desc"), keywords: "segundo plano background tray bandeja cerrar minimizar close hide" },
+        { tab: "background", icon: "monitor", title: t("settings_bg_row_startup"), desc: t("settings_bg_row_startup_desc"), keywords: "windows startup inicio automatico arrancar boot autostart" },
         { tab: "cache", icon: "refresh", title: t("settings_cache_clear_label"), desc: t("settings_cache_clear_desc"), keywords: "cache storage refresh limpiar actualizar datos" },
         { tab: "about", icon: "download", title: t("settings_updates_title"), desc: t("settings_updates_auto_desc"), keywords: "update auto updater github release version descargar actualizar" },
         { tab: "about", icon: "info", title: t("settings_about_title"), desc: `Asteria Tracker v${STATE.appVersion}`, keywords: "about version acerca webview2" },
@@ -3681,6 +3858,135 @@
       `;
     }
 
+    if (tab === "background") {
+      const bgEnabled = s.run_in_background !== false;
+      const minToTray = Boolean(s.minimize_to_tray);
+      const startWithWin = Boolean(s.start_with_windows);
+      const startMin = Boolean(s.start_minimized);
+      const bgState = STATE.background || {};
+      const bgPill = getBackgroundPillModel();
+      const canHide = Boolean(bgEnabled && (bgState.can_hide || (bgState.tray_active && window.pywebview?.api?.hide_to_background)));
+      const canQuit = Boolean(bgState.can_quit || window.pywebview?.api?.quit_app);
+      const startupErr = bgState.startup_error ? `<span class="setting-hint-warn">${escHtml(bgState.startup_error)}</span>` : "";
+
+      return `
+        <div class="settings-pane-inner">
+          <div class="settings-pane-head">
+            <div>
+              <div class="settings-pane-title-row">
+                <h2 class="settings-pane-title">${escHtml(t("settings_bg_title"))}</h2>
+                <span id="background-status-pill" class="discord-rpc-pill ${bgPill.cls}">
+                  ${bgPill.showDot ? '<span class="rpc-pill-dot" aria-hidden="true"></span>' : ""}
+                  <span>${escHtml(bgPill.text)}</span>
+                </span>
+              </div>
+              <p class="settings-pane-sub">${escHtml(t("settings_bg_sub"))}</p>
+            </div>
+            ${closeBtnHtml}
+          </div>
+
+          <section class="settings-section">
+            <div class="settings-section-label">${escHtml(t("settings_bg_sec_tray"))}</div>
+            <div class="settings-group-card">
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("background")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_bg_row_enabled"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_bg_row_enabled_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <label class="asteria-switch">
+                    <input id="chk-bg-enabled" type="checkbox" ${bgEnabled ? "checked" : ""} />
+                    <span class="asteria-switch-track"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div id="row-bg-minimize" class="settings-item-row ${bgEnabled ? "" : "is-dependent-disabled"}">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("monitor")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_bg_row_minimize"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_bg_row_minimize_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <label class="asteria-switch ${bgEnabled ? "" : "is-disabled"}">
+                    <input id="chk-bg-minimize-to-tray" type="checkbox" ${minToTray ? "checked" : ""} ${bgEnabled ? "" : "disabled"} />
+                    <span class="asteria-switch-track"></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <div class="settings-section-label">${escHtml(t("settings_bg_sec_startup"))}</div>
+            <div class="settings-group-card">
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("play")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_bg_row_startup"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_bg_row_startup_desc"))}</span>
+                    ${startupErr}
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <label class="asteria-switch">
+                    <input id="chk-bg-start-windows" type="checkbox" ${startWithWin ? "checked" : ""} />
+                    <span class="asteria-switch-track"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div id="row-bg-start-min" class="settings-item-row ${bgEnabled ? "" : "is-dependent-disabled"}">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("eye")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_bg_row_start_min"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_bg_row_start_min_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <label class="asteria-switch ${bgEnabled ? "" : "is-disabled"}">
+                    <input id="chk-bg-start-minimized" type="checkbox" ${startMin ? "checked" : ""} ${bgEnabled ? "" : "disabled"} />
+                    <span class="asteria-switch-track"></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <div class="settings-section-label">${escHtml(t("settings_bg_sec_actions"))}</div>
+            <div class="settings-group-card">
+              <div class="settings-item-row">
+                <div class="settings-item-left">
+                  <span class="settings-icon-box">${settingsIconSvg("shield")}</span>
+                  <div class="settings-item-copy">
+                    <span class="setting-name">${escHtml(t("settings_bg_row_controls"))}</span>
+                    <span class="setting-desc">${escHtml(t("settings_bg_row_controls_desc"))}</span>
+                  </div>
+                </div>
+                <div class="settings-item-right">
+                  <button id="btn-bg-hide-now" class="asteria-pill-btn primary" type="button" ${canHide ? "" : "disabled"}>${escHtml(t("settings_bg_hide_btn"))}</button>
+                  <button id="btn-bg-quit-app" class="asteria-pill-btn danger" type="button" ${canQuit ? "" : "disabled"}>${escHtml(t("settings_bg_quit_btn"))}</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <div class="settings-info-banner">
+            ${settingsIconSvg("info")}
+            <span>${escHtml(t("settings_bg_banner"))}</span>
+          </div>
+        </div>
+      `;
+    }
+
     if (tab === "cache") {
       const recentsCount = (s.recent_searches || []).length;
       return `
@@ -4327,6 +4633,48 @@
       await refreshAllData(true);
     });
 
+    // Background & Startup handlers (Settings -> Background)
+    pane.querySelector("#chk-bg-enabled")?.addEventListener("change", async (e) => {
+      const nextVal = Boolean(e.target.checked);
+      await syncBackgroundSettings(
+        { run_in_background: nextVal },
+        nextVal ? t("toast_bg_on") : t("toast_bg_off")
+      );
+      renderSettingsView();
+    });
+
+    pane.querySelector("#chk-bg-minimize-to-tray")?.addEventListener("change", async (e) => {
+      const nextVal = Boolean(e.target.checked);
+      await syncBackgroundSettings(
+        { minimize_to_tray: nextVal },
+        nextVal ? t("toast_bg_min_on") : t("toast_bg_min_off")
+      );
+    });
+
+    pane.querySelector("#chk-bg-start-windows")?.addEventListener("change", async (e) => {
+      const nextVal = Boolean(e.target.checked);
+      await syncBackgroundSettings(
+        { start_with_windows: nextVal },
+        nextVal ? t("toast_bg_startup_on") : t("toast_bg_startup_off")
+      );
+      renderSettingsView();
+    });
+
+    pane.querySelector("#chk-bg-start-minimized")?.addEventListener("change", async (e) => {
+      const nextVal = Boolean(e.target.checked);
+      await syncBackgroundSettings(
+        { start_minimized: nextVal },
+        nextVal ? t("toast_bg_start_min_on") : t("toast_bg_start_min_off")
+      );
+    });
+
+    pane.querySelector("#btn-bg-hide-now")?.addEventListener("click", triggerHideToBackground);
+    pane.querySelector("#btn-bg-quit-app")?.addEventListener("click", triggerQuitApp);
+
+    if (STATE.settingsTab === "background" && !STATE.settingsQuery.trim()) {
+      pollBackgroundStatus();
+    }
+
     // GitHub Auto-Updater handlers (Settings -> About)
     pane.querySelector("#btn-update-check")?.addEventListener("click", triggerUpdateCheck);
     pane.querySelector("#btn-update-download")?.addEventListener("click", triggerUpdateDownload);
@@ -4377,6 +4725,7 @@
       {
         label: t("settings_grp_app"),
         items: [
+          { id: "background", label: t("settings_nav_background"), icon: "background" },
           { id: "cache", label: t("settings_nav_cache"), icon: "database" },
           { id: "about", label: t("settings_nav_about"), icon: "info" },
         ],
@@ -4842,6 +5191,10 @@
       STATE.diagnostics = boot.diagnostics;
       if (boot.discord_rpc) STATE.discordRpc = boot.discord_rpc;
       if (boot.overlay) STATE.overlay = boot.overlay;
+      if (boot.background) {
+        STATE.background = boot.background;
+        STATE.windowHidden = Boolean(boot.background.window_hidden);
+      }
       if (boot.update) STATE.update = boot.update;
       STATE.liveData = live;
       STATE.liveSignature = JSON.stringify(live);
@@ -4911,15 +5264,15 @@
     wireGlobalEvents();
     await refreshAllData(false);
     STATE.pollTimer = setInterval(() => {
-      if (STATE.view === "live") pollLiveOnce();
+      if (!STATE.windowHidden && STATE.view === "live") pollLiveOnce();
     }, 5000);
     STATE.discordStatusTimer = setInterval(() => {
-      if (STATE.view === "settings" && STATE.settingsTab === "discord" && !STATE.settingsQuery.trim()) {
+      if (!STATE.windowHidden && STATE.view === "settings" && STATE.settingsTab === "discord" && !STATE.settingsQuery.trim()) {
         pollDiscordRpcStatus();
       }
     }, 3000);
     STATE.overlayStatusTimer = setInterval(() => {
-      if (STATE.view === "settings" && STATE.settingsTab === "overlay" && !STATE.settingsQuery.trim()) {
+      if (!STATE.windowHidden && STATE.view === "settings" && STATE.settingsTab === "overlay" && !STATE.settingsQuery.trim()) {
         pollOverlayStatus();
       }
     }, 2500);

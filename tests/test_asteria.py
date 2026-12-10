@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import json
+import os
+import queue
 import sys
 import tempfile
 import threading
@@ -11,6 +14,7 @@ import time
 import unittest
 import urllib.request
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from asteria.assets_service import AssetsService, get_live_mode_meta
@@ -3093,6 +3097,412 @@ class TestGitHubAutoUpdater(unittest.TestCase):
                     self.assertTrue(res["update"]["auto_check_updates"])
             finally:
                 server.stop()
+
+
+class _FakeTrayAdapter:
+    """In-memory fake Win32 tray adapter for deterministic background/tray tests."""
+
+    def __init__(self, *, available: bool = True, fail_add: bool = False) -> None:
+        self.available = available
+        self.fail_add = fail_add
+        self.icon_added = False
+        self.tooltips: list[str] = []
+        self.balloons: list[tuple[str, str]] = []
+        self.menu_items_history: list[list[dict[str, Any]]] = []
+        self.next_menu_cmd = 0
+        self.events: list[str] = []
+        self._queue: queue.Queue[int] = queue.Queue()
+
+    def add_or_update_icon(self, tooltip: str) -> bool:
+        if self.fail_add:
+            return False
+        self.icon_added = True
+        self.tooltips.append(tooltip)
+        self.events.append("add_or_update")
+        return True
+
+    def remove_icon(self) -> bool:
+        self.icon_added = False
+        self.events.append("remove")
+        return True
+
+    def show_balloon(self, title: str, body: str, tooltip: str) -> bool:
+        self.balloons.append((title, body))
+        self.events.append("balloon")
+        return True
+
+    def show_context_menu(self, items: list[dict[str, Any]]) -> int:
+        self.menu_items_history.append(items)
+        return self.next_menu_cmd
+
+    def post_message(self, msg_id: int, wparam: int = 0, lparam: int = 0) -> bool:
+        self._queue.put(int(msg_id))
+        return True
+
+    def run_message_loop(
+        self,
+        *,
+        icon_path: Any,
+        on_ready: Any,
+        on_sync: Any,
+        on_balloon: Any,
+        on_left_click: Any,
+        on_right_click: Any,
+        on_wake_main: Any,
+        on_system_shutdown: Any,
+    ) -> None:
+        from asteria.background_manager import (
+            WM_APP_BALLOON,
+            WM_APP_SHOW_MAIN,
+            WM_APP_SYNC_TRAY,
+            WM_CLOSE,
+            WM_ENDSESSION,
+        )
+
+        if not self.available:
+            on_ready(0)
+            return
+
+        on_sync()
+        on_ready(4242)
+        while True:
+            msg = self._queue.get()
+            if msg == WM_CLOSE:
+                self.remove_icon()
+                break
+            elif msg == WM_APP_SYNC_TRAY:
+                on_sync()
+            elif msg == WM_APP_BALLOON:
+                on_balloon()
+            elif msg == WM_APP_SHOW_MAIN:
+                on_wake_main()
+            elif msg == WM_ENDSESSION:
+                on_system_shutdown()
+            elif msg == 0x9001:
+                on_left_click()
+            elif msg == 0x9002:
+                on_right_click()
+
+
+class _FakeStartupRegistry:
+    """In-memory fake HKCU Startup registry for unit tests."""
+
+    def __init__(self, *, available: bool = True) -> None:
+        self.available = available
+        self.command = ""
+        self.calls: list[tuple[bool, str]] = []
+
+    def get_command(self) -> str:
+        return self.command
+
+    def is_enabled(self) -> bool:
+        return bool(self.command)
+
+    def set_enabled(self, enabled: bool, command: str = "") -> tuple[bool, str]:
+        self.calls.append((bool(enabled), str(command)))
+        if not self.available:
+            return False, "unavailable"
+        self.command = str(command) if enabled else ""
+        return True, ""
+
+
+class TestBackgroundModeAndTray(unittest.TestCase):
+    def test_startup_command_tooltip_and_config_defaults(self) -> None:
+        from asteria.background_manager import (
+            build_startup_command,
+            format_tray_tooltip,
+            get_tray_strings,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "settings.json"
+            defaults = load_settings(sp)
+            self.assertTrue(defaults["run_in_background"])
+            self.assertFalse(defaults["minimize_to_tray"])
+            self.assertFalse(defaults["start_with_windows"])
+            self.assertFalse(defaults["start_minimized"])
+
+            updated = update_settings(
+                {
+                    "run_in_background": False,
+                    "minimize_to_tray": True,
+                    "start_with_windows": True,
+                    "start_minimized": True,
+                },
+                sp,
+            )
+            self.assertFalse(updated["run_in_background"])
+            self.assertTrue(updated["minimize_to_tray"])
+            self.assertTrue(updated["start_with_windows"])
+            self.assertTrue(updated["start_minimized"])
+
+            fake_exe = Path(tmp) / "AsteriaTracker.exe"
+            cmd_frozen_vis = build_startup_command(start_minimized=False, is_frozen=True, executable=fake_exe)
+            cmd_frozen_bg = build_startup_command(start_minimized=True, is_frozen=True, executable=fake_exe)
+            self.assertEqual(cmd_frozen_vis, f'"{fake_exe.resolve()}"')
+            self.assertEqual(cmd_frozen_bg, f'"{fake_exe.resolve()}" --background')
+
+            fake_py = Path(tmp) / "python.exe"
+            fake_pyw = Path(tmp) / "pythonw.exe"
+            fake_script = Path(tmp) / "main.py"
+            fake_pyw.write_bytes(b"")
+            cmd_src = build_startup_command(
+                start_minimized=True,
+                is_frozen=False,
+                executable=fake_py,
+                entry_script=fake_script,
+            )
+            self.assertIn("pythonw.exe", cmd_src)
+            self.assertIn("--background", cmd_src)
+
+        # Tooltips and localized strings
+        self.assertIn("En segundo plano", format_tray_tooltip(None, language="es", hidden=True))
+        self.assertIn("Running in background", format_tray_tooltip(None, language="en", hidden=True))
+        live_ingame = {"source": "riot_local", "state": "INGAME", "map": {"name": "Ascent"}}
+        self.assertIn("Ascent", format_tray_tooltip(live_ingame, language="es", hidden=True))
+        self.assertIn("In Match", format_tray_tooltip(live_ingame, language="en", hidden=True))
+        self.assertIn("Abrir", get_tray_strings("es")["open"])
+        self.assertIn("Open", get_tray_strings("en")["open"])
+
+    def test_background_manager_tray_menu_startup_and_balloon(self) -> None:
+        from asteria.background_manager import (
+            BackgroundManager,
+            MENU_ID_HIDE,
+            MENU_ID_OPEN,
+            MENU_ID_QUIT,
+            MENU_ID_TOGGLE_DISCORD,
+            MENU_ID_TOGGLE_OVERLAY,
+        )
+
+        tray = _FakeTrayAdapter()
+        reg = _FakeStartupRegistry()
+        triggered: list[str] = []
+        done_evt = threading.Event()
+
+        def _mark(name: str) -> None:
+            triggered.append(name)
+            done_evt.set()
+
+        mgr = BackgroundManager(
+            run_in_background=True,
+            minimize_to_tray=False,
+            start_with_windows=False,
+            start_minimized=False,
+            language="es",
+            overlay_enabled=True,
+            discord_rpc_enabled=False,
+            tray_adapter=tray,
+            startup_registry=reg,
+            is_frozen=True,
+            executable=Path("C:/Apps/AsteriaTracker.exe"),
+        )
+        mgr.bind_handlers(
+            on_show_window=lambda: _mark("show"),
+            on_hide_window=lambda: _mark("hide"),
+            on_quit_app=lambda: _mark("quit"),
+            on_toggle_overlay=lambda: _mark("overlay"),
+            on_toggle_discord_rpc=lambda: _mark("discord"),
+            is_window_visible=lambda: not mgr.get_status()["window_hidden"],
+        )
+
+        self.assertTrue(mgr.start())
+        try:
+            self.assertTrue(mgr.is_tray_active())
+            self.assertTrue(mgr.should_hide_on_close())
+            self.assertFalse(mgr.should_hide_on_minimize())
+
+            # Context menu when visible includes Hide option and reflects Overlay checkmark
+            items_vis = mgr.build_menu_items()
+            ids_vis = [it.get("id") for it in items_vis if not it.get("separator")]
+            self.assertIn(MENU_ID_OPEN, ids_vis)
+            self.assertIn(MENU_ID_HIDE, ids_vis)
+            ov_item = next(it for it in items_vis if it.get("id") == MENU_ID_TOGGLE_OVERLAY)
+            dc_item = next(it for it in items_vis if it.get("id") == MENU_ID_TOGGLE_DISCORD)
+            self.assertTrue(ov_item["checked"])
+            self.assertFalse(dc_item["checked"])
+
+            # Balloon fires only once per session on first hide
+            mgr.set_window_hidden(True, notify_first_time=True)
+            mgr.set_window_hidden(False)
+            mgr.set_window_hidden(True, notify_first_time=True)
+            time.sleep(0.08)
+            self.assertEqual(len(tray.balloons), 1)
+
+            # Hidden menu omits Hide option
+            items_hid = mgr.build_menu_items()
+            ids_hid = [it.get("id") for it in items_hid if not it.get("separator")]
+            self.assertNotIn(MENU_ID_HIDE, ids_hid)
+
+            # Menu actions dispatch cleanly
+            for cmd_id, expected in (
+                (MENU_ID_OPEN, "show"),
+                (MENU_ID_HIDE, "hide"),
+                (MENU_ID_TOGGLE_OVERLAY, "overlay"),
+                (MENU_ID_TOGGLE_DISCORD, "discord"),
+                (MENU_ID_QUIT, "quit"),
+            ):
+                done_evt.clear()
+                mgr.handle_menu_command(cmd_id)
+                self.assertTrue(done_evt.wait(timeout=1.0), f"command {expected} did not fire")
+                self.assertEqual(triggered[-1], expected)
+
+            # Enabling Windows startup writes HKCU Run command (with --background when start_minimized=True)
+            mgr.configure(start_with_windows=True, start_minimized=True, minimize_to_tray=True, sync_startup=True)
+            self.assertTrue(reg.is_enabled())
+            self.assertIn("--background", reg.get_command())
+            self.assertTrue(mgr.should_hide_on_minimize())
+
+            # Disabling run_in_background removes tray icon & strips --background from startup command
+            done_evt.clear()
+            mgr.configure(run_in_background=False)
+            self.assertFalse(mgr.is_tray_active())
+            self.assertFalse(mgr.should_hide_on_close())
+            self.assertNotIn("--background", reg.get_command())
+            # Window was hidden -> automatically restored when background mode disabled
+            self.assertTrue(done_evt.wait(timeout=1.0))
+            self.assertEqual(triggered[-1], "show")
+
+            # Disabling Windows startup cleans registry entry
+            mgr.configure(start_with_windows=False, sync_startup=True)
+            self.assertFalse(reg.is_enabled())
+        finally:
+            mgr.shutdown()
+            self.assertFalse(tray.icon_added)
+
+    def test_window_api_and_server_background_lifecycle(self) -> None:
+        from main import WindowApi
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "settings.json"
+            tray = _FakeTrayAdapter()
+            reg = _FakeStartupRegistry()
+            backend = AsteriaBackend(
+                settings_path=sp,
+                overlay_win32_adapter=_FakeWin32Adapter(),
+                tray_adapter=tray,
+                startup_registry=reg,
+                start_tray=True,
+            )
+            calls: list[str] = []
+
+            class _FakeDesktopWindow:
+                def hide(self) -> None:
+                    calls.append("hide")
+
+                def show(self) -> None:
+                    calls.append("show")
+
+                def minimize(self) -> None:
+                    calls.append("minimize")
+
+                def restore(self) -> None:
+                    calls.append("restore")
+
+                def maximize(self) -> None:
+                    calls.append("maximize")
+
+                def destroy(self) -> None:
+                    calls.append("destroy")
+
+            api = WindowApi(backend=backend)
+            api.attach(_FakeDesktopWindow())
+            backend.background.bind_handlers(
+                on_show_window=api.show_from_background,
+                on_hide_window=api.hide_to_background,
+                on_quit_app=api.quit_app,
+                is_window_visible=api.is_visible,
+            )
+            server = AsteriaServer(backend=backend, port=0)
+            server.start()
+            try:
+                # 1. Closing hides to background instead of destroying when run_in_background=True & tray active
+                self.assertTrue(api.close())
+                self.assertEqual(calls, ["hide"])
+                self.assertFalse(api.is_visible())
+
+                # 2. Restoring from tray shows window again
+                self.assertTrue(api.show_from_background())
+                self.assertEqual(calls, ["hide", "show"])
+                self.assertTrue(api.is_visible())
+
+                # 3. _on_closing() cancels WinForms close (returns False) while background mode is active
+                cancel_result = api._on_closing()
+                self.assertIs(cancel_result, False)
+                time.sleep(0.06)
+                self.assertFalse(api.is_visible())
+
+                # Restore and test minimize_to_tray toggle
+                self.assertTrue(api.show_from_background())
+                self.assertTrue(api.minimize())
+                self.assertEqual(calls[-1], "minimize")
+
+                api.set_background_settings({"minimize_to_tray": True})
+                self.assertTrue(api.minimize())
+                self.assertEqual(calls[-1], "hide")
+                self.assertFalse(api.is_visible())
+                self.assertTrue(api.show_from_background())
+
+                # 4. REST endpoints return live background state and sync startup registry
+                with patch.object(backend.riot, "read_lockfile", return_value=None):
+                    with urllib.request.urlopen(f"{server.base_url}/api/background", timeout=8) as r:
+                        bg_st = json.loads(r.read().decode("utf-8"))
+                        self.assertTrue(bg_st["run_in_background"])
+                        self.assertTrue(bg_st["tray_active"])
+                        self.assertTrue(bg_st["can_hide"])
+                        self.assertTrue(bg_st["can_quit"])
+
+                    req = urllib.request.Request(
+                        f"{server.base_url}/api/settings",
+                        data=json.dumps({"start_with_windows": True, "start_minimized": True}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=8) as r:
+                        saved_res = json.loads(r.read().decode("utf-8"))
+                        self.assertTrue(saved_res["settings"]["start_with_windows"])
+                        self.assertTrue(saved_res["background"]["start_with_windows"])
+                        self.assertTrue(reg.is_enabled())
+
+                # 5. Tray overlay toggle flips persisted setting and invokes UI sync callback
+                synced: list[bool] = []
+                backend.set_ui_sync_callback(lambda: synced.append(True))
+                backend._tray_toggle_overlay()
+                self.assertTrue(load_settings(sp)["overlay_enabled"])
+                self.assertEqual(len(synced), 1)
+
+                # 6. quit_app() bypasses hide-on-close and truly destroys the window
+                self.assertTrue(api.quit_app())
+                self.assertEqual(calls[-1], "destroy")
+            finally:
+                server.stop()
+
+    def test_win32_tray_struct_and_single_instance_guard(self) -> None:
+        from asteria.background_manager import (
+            SingleInstanceGuard,
+            _NOTIFYICONDATAW,
+        )
+
+        # Verify 64-bit / 32-bit Windows NOTIFYICONDATAW struct size matches Win32 SDK ABI
+        if sys.platform == "win32":
+            expected_size = 976 if ctypes.sizeof(ctypes.c_void_p) == 8 else 956
+            self.assertEqual(ctypes.sizeof(_NOTIFYICONDATAW), expected_size)
+
+            unique_mutex = f"Local\\AsteriaTracker.TestMutex.{os.getpid()}.{time.time_ns()}"
+            g1 = SingleInstanceGuard(unique_mutex)
+            g2 = SingleInstanceGuard(unique_mutex)
+            try:
+                self.assertTrue(g1.acquire())
+                self.assertFalse(g2.acquire())
+            finally:
+                g2.release()
+                g1.release()
+
+            # After release, a new guard can acquire cleanly
+            g3 = SingleInstanceGuard(unique_mutex)
+            try:
+                self.assertTrue(g3.acquire())
+            finally:
+                g3.release()
 
 
 if __name__ == "__main__":

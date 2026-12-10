@@ -38,6 +38,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "overlay_auto_show_in_match": True,
     "overlay_compact_width": DEFAULT_COMPACT_WIDTH,
     "overlay_board_width": DEFAULT_BOARD_WIDTH,
+    "run_in_background": True,
+    "minimize_to_tray": False,
+    "start_with_windows": False,
+    "start_minimized": False,
     "auto_check_updates": True,
     "region": "auto",
     "henrik_api_key": "",
@@ -120,6 +124,10 @@ def _sanitize_settings(raw: dict[str, Any]) -> dict[str, Any]:
     merged["overlay_enabled"] = bool(merged.get("overlay_enabled", False))
     merged["overlay_only_when_focused"] = bool(merged.get("overlay_only_when_focused", True))
     merged["overlay_auto_show_in_match"] = bool(merged.get("overlay_auto_show_in_match", True))
+    merged["run_in_background"] = bool(merged.get("run_in_background", True))
+    merged["minimize_to_tray"] = bool(merged.get("minimize_to_tray", False))
+    merged["start_with_windows"] = bool(merged.get("start_with_windows", False))
+    merged["start_minimized"] = bool(merged.get("start_minimized", False))
     merged["auto_check_updates"] = bool(merged.get("auto_check_updates", True))
 
     try:
