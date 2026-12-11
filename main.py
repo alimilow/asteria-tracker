@@ -156,7 +156,10 @@ class WindowApi:
         self._minimized = True
         self._resizer.end()
         if self._should_hide_on_minimize():
-            self.hide_to_background(notify_first_time=True)
+            # Defer Hide() off the minimize transition so WinForms settles WindowState cleanly
+            timer = threading.Timer(0.02, self.hide_to_background, kwargs={"notify_first_time": True})
+            timer.daemon = True
+            timer.start()
 
     def _on_maximized(self) -> None:
         self._maximized = True
@@ -407,6 +410,9 @@ def run_self_check() -> int:
         for route in (
             "/",
             "/styles/tokens.css",
+            "/styles/asteria-ui.css",
+            "/styles/app.css",
+            "/js/theme-engine.js",
             "/overlay.html",
             "/styles/overlay.css",
             "/js/overlay.js",
@@ -420,11 +426,16 @@ def run_self_check() -> int:
             "/api/update",
             "/api/overlay/snapshot?preview=1",
         ):
-            with urllib.request.urlopen(f"{server.base_url}{route}", timeout=20) as resp:
-                if resp.status != 200:
-                    if sys.stderr:
-                        print(f"CHECK_FAIL route={route} status={resp.status}", file=sys.stderr)
-                    return 1
+            try:
+                with urllib.request.urlopen(f"{server.base_url}{route}", timeout=30) as resp:
+                    if resp.status != 200:
+                        if sys.stderr:
+                            print(f"CHECK_FAIL route={route} status={resp.status}", file=sys.stderr)
+                        return 1
+            except Exception as exc:
+                if sys.stderr:
+                    print(f"CHECK_FAIL route={route} error={exc}", file=sys.stderr)
+                return 1
         if sys.stdout:
             frozen = bool(getattr(sys, "frozen", False))
             print(f"CHECK_OK url={server.base_url} assets_online={backend.assets.online_loaded} frozen={frozen}")

@@ -1,4 +1,4 @@
-/* Core Primitives, Buttons, Inputs, Toggle Switches & Feedback */
+/* Asteria UI · Core Primitives, Buttons, Inputs, Toggle Switches & Feedback */
 
 *, *::before, *::after {
   box-sizing: border-box;
@@ -43,12 +43,12 @@ button {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(var(--md-on-surface-rgb), 0.14);
+  background: rgba(var(--text-primary-rgb), 0.14);
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(var(--md-on-surface-rgb), 0.26);
+  background: rgba(var(--text-primary-rgb), 0.26);
 }
 
 .hidden {
@@ -60,7 +60,7 @@ button {
 }
 
 /* Buttons & Pill Actions */
-.m3-btn {
+.asteria-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -82,43 +82,43 @@ button {
     opacity var(--dur-fast) var(--ease-standard);
 }
 
-.m3-btn:active {
+.asteria-btn:active {
   transform: scale(0.98);
 }
 
-.m3-btn:disabled {
+.asteria-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
   transform: none;
 }
 
-.m3-btn-filled {
+.asteria-btn-filled {
   background: var(--accent-blue);
   color: var(--accent-on);
 }
 
-.m3-btn-filled:hover:not(:disabled) {
+.asteria-btn-filled:hover:not(:disabled) {
   filter: brightness(1.08);
 }
 
-.m3-btn-tonal {
+.asteria-btn-tonal {
   background: var(--pill-bg);
   border-color: var(--border-hairline);
   color: var(--text-primary);
 }
 
-.m3-btn-tonal:hover:not(:disabled) {
+.asteria-btn-tonal:hover:not(:disabled) {
   background: var(--pill-active-bg);
   border-color: var(--border-subtle);
 }
 
-.m3-btn-outlined {
+.asteria-btn-outlined {
   background: transparent;
   border-color: var(--border-subtle);
   color: var(--text-primary);
 }
 
-.m3-btn-outlined:hover:not(:disabled) {
+.asteria-btn-outlined:hover:not(:disabled) {
   background: var(--hover-surface);
   border-color: var(--border-strong);
 }
@@ -193,7 +193,7 @@ html[data-theme="light"] .asteria-pill-btn.danger:hover:not(:disabled) {
   transform: none;
 }
 
-.m3-icon-btn {
+.asteria-icon-btn {
   width: 34px;
   height: 34px;
   border-radius: var(--radius-row);
@@ -211,23 +211,23 @@ html[data-theme="light"] .asteria-pill-btn.danger:hover:not(:disabled) {
     transform var(--dur-fast) var(--ease-standard);
 }
 
-.m3-icon-btn svg {
+.asteria-icon-btn svg {
   width: 16px;
   height: 16px;
 }
 
-.m3-icon-btn:hover:not(:disabled) {
+.asteria-icon-btn:hover:not(:disabled) {
   background: var(--hover-surface);
   border-color: var(--border-subtle);
   color: var(--text-primary);
 }
 
-.m3-icon-btn:disabled {
+.asteria-icon-btn:disabled {
   opacity: 0.36;
   cursor: not-allowed;
 }
 
-.m3-icon-btn.spinning svg {
+.asteria-icon-btn.spinning svg {
   animation: asteriaSpin 680ms linear infinite;
 }
 
@@ -236,7 +236,7 @@ html[data-theme="light"] .asteria-pill-btn.danger:hover:not(:disabled) {
 }
 
 /* Chips & Cards */
-.m3-chip {
+.asteria-chip {
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -254,7 +254,7 @@ html[data-theme="light"] .asteria-pill-btn.danger:hover:not(:disabled) {
   border: 1px solid var(--border-hairline);
 }
 
-.m3-card {
+.asteria-card {
   background: var(--card-bg);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-card);
@@ -327,7 +327,7 @@ html[data-theme="light"] .asteria-switch-track::after {
 }
 
 /* Inputs & Selects */
-.m3-input, .m3-select {
+.asteria-input, .asteria-native-select {
   height: 38px;
   padding: 0 13px;
   border-radius: var(--radius-row);
@@ -339,21 +339,21 @@ html[data-theme="light"] .asteria-switch-track::after {
   transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard);
 }
 
-.m3-input::placeholder {
+.asteria-input::placeholder {
   color: var(--text-muted);
 }
 
-.m3-input:hover, .m3-select:hover {
+.asteria-input:hover, .asteria-native-select:hover {
   border-color: var(--border-subtle);
 }
 
-.m3-input:focus, .m3-select:focus {
+.asteria-input:focus, .asteria-native-select:focus {
   border-color: rgba(var(--accent-blue-rgb), 0.7);
   box-shadow: 0 0 0 3px rgba(var(--accent-blue-rgb), 0.16);
   background: var(--card-bg);
 }
 
-.m3-select option {
+.asteria-native-select option {
   background: var(--card-bg);
   color: var(--text-primary);
 }
@@ -607,7 +607,7 @@ html[data-theme="light"] .asteria-select-popover::-webkit-scrollbar-thumb {
 }
 
 /* Floating Snackbar positioned above the Bottom Telemetry Dock */
-.m3-snackbar {
+.asteria-snackbar {
   position: fixed;
   bottom: calc(var(--dock-height) + 16px);
   left: 50%;
@@ -629,7 +629,7 @@ html[data-theme="light"] .asteria-select-popover::-webkit-scrollbar-thumb {
   to { opacity: 1; transform: translate(-50%, 0); }
 }
 
-.m3-spinner {
+.asteria-spinner {
   width: 30px;
   height: 30px;
   border-radius: 50%;

@@ -843,7 +843,7 @@
     const scheme = s.color_scheme === "accent" ? "accent" : "monochrome";
     const mode = s.theme_mode === "light" ? "light" : "dark";
     const seed = s.seed_color || "#5B8CFF";
-    window.AsteriaTheme.applyMaterialYouTheme(scheme, seed, mode);
+    window.AsteriaTheme.applyAsteriaTheme(scheme, seed, mode);
     applyStaticLocalization();
 
     const sun = document.getElementById("theme-icon-sun");
@@ -1961,7 +1961,7 @@
     container.classList.remove("is-settings-view");
     const data = STATE.liveData;
     if (!data) {
-      container.innerHTML = `<div class="loading-shell"><div class="m3-spinner"></div><p>${escHtml(t("loading_live"))}</p></div>`;
+      container.innerHTML = `<div class="loading-shell"><div class="asteria-spinner"></div><p>${escHtml(t("loading_live"))}</p></div>`;
       return;
     }
 
@@ -2004,13 +2004,13 @@
             <div class="hero-dotmatrix" aria-hidden="true"></div>
             <div class="lobby-hero-left">
               <div class="lobby-hero-pills">
-                <span class="m3-chip chip-tonal">
+                <span class="asteria-chip chip-tonal">
                   <span class="status-dot live"></span>
                   ${escHtml(statusChipText)} · ${escHtml(queueDisp)}
                 </span>
-                <span class="m3-chip chip-tonal">${escHtml(accessText)} · ${escHtml(t("lobby_slots", { n: lobbyList.length }))}</span>
-                ${data.server_label ? `<span class="m3-chip chip-tonal">${escHtml(data.server_label)}</span>` : ""}
-                ${data.source === "demo" ? `<span class="m3-chip chip-tonal">${escHtml(t("status_preview_badge"))}</span>` : ""}
+                <span class="asteria-chip chip-tonal">${escHtml(accessText)} · ${escHtml(t("lobby_slots", { n: lobbyList.length }))}</span>
+                ${data.server_label ? `<span class="asteria-chip chip-tonal">${escHtml(data.server_label)}</span>` : ""}
+                ${data.source === "demo" ? `<span class="asteria-chip chip-tonal">${escHtml(t("status_preview_badge"))}</span>` : ""}
               </div>
               <div>
                 <h2 class="lobby-hero-title">${escHtml(titleText)}</h2>
@@ -2060,7 +2060,7 @@
             <div class="hero-dotmatrix" aria-hidden="true"></div>
             <div class="standby-brand-row">
               ${asteriaBrandMarkHtml("is-sm")}
-              <span class="m3-chip chip-tonal">
+              <span class="asteria-chip chip-tonal">
                 <span class="status-dot ${data.state === "MENUS" ? "live" : ""}"></span>
                 ${escHtml(data.state === "MENUS" ? t("standby_menus_chip") : t("standby_offline_chip"))}
               </span>
@@ -2068,8 +2068,8 @@
             <h2 class="standby-title">${escHtml(t("standby_title"))}</h2>
             <p class="standby-desc">${escHtml(t("standby_desc_fallback"))}</p>
             <div class="standby-actions">
-              <button class="m3-btn m3-btn-filled" id="btn-jump-stats" type="button">${escHtml(t("standby_btn_stats"))}</button>
-              <button class="m3-btn m3-btn-outlined" id="btn-jump-settings" type="button">${escHtml(t("standby_btn_settings"))}</button>
+              <button class="asteria-btn asteria-btn-filled" id="btn-jump-stats" type="button">${escHtml(t("standby_btn_stats"))}</button>
+              <button class="asteria-btn asteria-btn-outlined" id="btn-jump-settings" type="button">${escHtml(t("standby_btn_settings"))}</button>
             </div>
           </section>
         </div>
@@ -2147,12 +2147,12 @@
       );
       const enemyCard = isPregame
         ? `
-          <section class="m3-card enemy-hidden-card">
+          <section class="asteria-card enemy-hidden-card">
             <div>
               <div style="font-family:var(--font-display); font-size:15.5px; font-weight:700; color:var(--enemy-coral);">${escHtml(t("enemy_hidden_title"))}</div>
               <div style="font-size:13px; color:var(--text-secondary); margin-top:4px;">${escHtml(t("enemy_hidden_desc"))}</div>
             </div>
-            <span class="m3-chip chip-tonal">${escHtml(t("waiting_start"))}</span>
+            <span class="asteria-chip chip-tonal">${escHtml(t("waiting_start"))}</span>
           </section>
         `
         : renderTeamCard(
@@ -2619,7 +2619,7 @@
             <div class="map-stat-overlay">
               <div style="display:flex; justify-content:space-between; align-items:center;">
                 <strong style="font-family:var(--font-display); font-size:15.5px;">${escHtml(m.name)}</strong>
-                <span class="m3-chip" style="height:22px; padding:0 8px; font-size:11px; background:rgba(11,11,15,0.72); border:1px solid rgba(255,255,255,0.12); color:#fff;">${escHtml(t("wr_short", { wr: m.winrate }))}</span>
+                <span class="asteria-chip" style="height:22px; padding:0 8px; font-size:11px; background:rgba(11,11,15,0.72); border:1px solid rgba(255,255,255,0.12); color:#fff;">${escHtml(t("wr_short", { wr: m.winrate }))}</span>
               </div>
               <div class="tabular-nums" style="font-size:12px; color:rgba(255,255,255,0.82);">
                 ${escHtml(m.wins)}${winChar} - ${escHtml(Math.max(0, m.matches - m.wins))}${lossChar} · ${Number(m.kd).toFixed(2)} K/D
@@ -2685,7 +2685,7 @@
       .join("");
 
     return `
-      <section class="m3-card profile-filter-bar" aria-label="Profile filters">
+      <section class="asteria-card profile-filter-bar" aria-label="Profile filters">
         <div class="filter-group">
           <span class="filter-label">${escHtml(t("filter_mode"))}</span>
           ${modeChipsHtml}
@@ -2698,13 +2698,13 @@
       </section>
 
       <section class="bento-top">
-        <div class="m3-card profile-hero-card">
+        <div class="asteria-card profile-hero-card">
           <div class="profile-identity-row">
             <div>
               <h2 class="profile-name-main">${escHtml(p.name)} <span class="profile-tag-inline">#${escHtml(p.tag)}</span></h2>
               <div class="sub-muted" style="margin-top:3px;">${escHtml(lastDeltaLabel || t("act_current_sub", { w: r.act_wins, l: r.act_losses }))}</div>
             </div>
-            <span class="m3-chip chip-tonal">${escHtml(p.region || "LATAM")} · ${escHtml(t("level_label", { lvl: p.level || "—" }))}</span>
+            <span class="asteria-chip chip-tonal">${escHtml(p.region || "LATAM")} · ${escHtml(t("level_label", { lvl: p.level || "—" }))}</span>
           </div>
 
           <div class="rank-showcase">
@@ -2740,10 +2740,10 @@
           </div>
         </div>
 
-        <div class="m3-card kpi-card">
+        <div class="asteria-card kpi-card">
           <div class="section-header-row">
             <h3 class="section-title">${escHtml(t("perf_title", { n: kpis.matches_analyzed || 0, mode: modeLabel }))}</h3>
-            <span class="m3-chip chip-tonal tabular-nums">${escHtml(t("adr_avg_chip", { adr: kpis.adr || 0 }))}</span>
+            <span class="asteria-chip chip-tonal tabular-nums">${escHtml(t("adr_avg_chip", { adr: kpis.adr || 0 }))}</span>
           </div>
 
           <div class="kpi-grid">
@@ -2789,7 +2789,7 @@
       </section>
 
       <section class="bento-mid">
-        <div class="m3-card analytics-card rr-trend-card">
+        <div class="asteria-card analytics-card rr-trend-card">
           <div class="section-header-row">
             <h3 class="section-title">${escHtml(t("rr_trend_title"))}</h3>
             <span class="sub-muted">${escHtml(t("rr_trend_sub", { n: (profile.rr_trend || []).length }))}</span>
@@ -2797,7 +2797,7 @@
           ${renderRrTrendPanel(profile.rr_trend || [], idPrefix)}
         </div>
 
-        <div class="m3-card analytics-card">
+        <div class="asteria-card analytics-card">
           <div class="section-header-row">
             <h3 class="section-title">${escHtml(t("top_agents_title"))}</h3>
             <span class="sub-muted">${escHtml(t("top_agents_sub"))}</span>
@@ -2806,20 +2806,20 @@
         </div>
       </section>
 
-      <section class="m3-card analytics-card">
+      <section class="asteria-card analytics-card">
         <div class="section-header-row">
           <h3 class="section-title">${escHtml(t("best_maps_title"))}</h3>
         </div>
         <div class="maps-grid">${mapsHtml || `<p class="sub-muted">${escHtml(t("no_maps"))}</p>`}</div>
       </section>
 
-      <section class="m3-card analytics-card">
+      <section class="asteria-card analytics-card">
         <div class="section-header-row">
           <div>
             <h3 class="section-title">${escHtml(t("match_history_title"))}</h3>
             <div class="sub-muted" style="margin-top:2px;">${escHtml(t("match_history_sub"))}</div>
           </div>
-          <span class="m3-chip chip-tonal">${escHtml(t("match_summary_badge", { n: kpis.matches_analyzed || 0, mode: modeLabel, act: actLabel }))}</span>
+          <span class="asteria-chip chip-tonal">${escHtml(t("match_summary_badge", { n: kpis.matches_analyzed || 0, mode: modeLabel, act: actLabel }))}</span>
         </div>
         <div class="matches-list">${matchesHtml || `<p class="sub-muted" style="margin:0; line-height:1.5;">${escHtml(emptyMatchesMsg)}</p>`}</div>
       </section>
@@ -2911,7 +2911,7 @@
     const container = document.getElementById("view-container");
     container.classList.remove("is-settings-view");
     if (!STATE.profileData) {
-      container.innerHTML = `<div class="loading-shell"><div class="m3-spinner"></div><p>${escHtml(t("loading_stats"))}</p></div>`;
+      container.innerHTML = `<div class="loading-shell"><div class="asteria-spinner"></div><p>${escHtml(t("loading_stats"))}</p></div>`;
       return;
     }
     container.innerHTML = `
@@ -3008,10 +3008,10 @@
 
     let bodyHtml = "";
     if (STATE.searchLoading) {
-      bodyHtml = `<div class="loading-shell"><div class="m3-spinner"></div><p>${escHtml(t("loading_search"))}</p></div>`;
+      bodyHtml = `<div class="loading-shell"><div class="asteria-spinner"></div><p>${escHtml(t("loading_search"))}</p></div>`;
     } else if (STATE.searchError) {
       bodyHtml = `
-        <div class="m3-card" style="padding:18px 20px; border-color:rgba(248,113,113,0.4); background:var(--loss-red-soft); color:var(--md-on-loss-container);">
+        <div class="asteria-card" style="padding:18px 20px; border-color:rgba(248,113,113,0.4); background:var(--loss-red-soft); color:var(--loss-on-soft);">
           <strong>${escHtml(t("search_error_prefix"))}</strong> ${escHtml(STATE.searchError)}
         </div>
       `;
@@ -3019,7 +3019,7 @@
       bodyHtml = renderProfileMarkup(STATE.searchResult, "search");
     } else {
       bodyHtml = `
-        <div class="m3-card search-empty-card">
+        <div class="asteria-card search-empty-card">
           ${asteriaBrandMarkHtml("is-md")}
           <p class="search-empty-text">${escHtml(t("search_empty_prompt"))}</p>
         </div>
@@ -3032,10 +3032,10 @@
           <h1 class="view-bicolor-title">${escHtml(t("hero_search_prefix"))} <span class="accent-word">${escHtml(t("hero_search_accent"))}</span></h1>
         </div>
 
-        <section class="m3-card search-hero-card">
+        <section class="asteria-card search-hero-card">
           <div class="search-form-row">
-            <input id="search-input" class="m3-input search-input-main" type="text" placeholder="${escHtml(t("search_placeholder"))}" value="${escHtml(STATE.searchQuery)}" />
-            <button id="search-submit-btn" class="m3-btn m3-btn-filled" type="button">${escHtml(t("search_btn"))}</button>
+            <input id="search-input" class="asteria-input search-input-main" type="text" placeholder="${escHtml(t("search_placeholder"))}" value="${escHtml(STATE.searchQuery)}" />
+            <button id="search-submit-btn" class="asteria-btn asteria-btn-filled" type="button">${escHtml(t("search_btn"))}</button>
           </div>
           <div class="region-pills">
             ${regions
@@ -3125,7 +3125,7 @@
     const isConnected = Boolean(diag.riot_client_reachable);
 
     const closeBtnHtml = `
-      <button id="btn-settings-close" class="m3-icon-btn" type="button" title="${escHtml(t("settings_close_tip"))}" aria-label="${escHtml(t("win_close"))}">
+      <button id="btn-settings-close" class="asteria-icon-btn" type="button" title="${escHtml(t("settings_close_tip"))}" aria-label="${escHtml(t("win_close"))}">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
           <line x1="18" y1="6" x2="6" y2="18"></line>
           <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -3220,7 +3220,7 @@
             <div class="settings-hero-meta">
               <div class="settings-hero-name-row">
                 <span class="settings-hero-name">${escHtml(pName)}</span>
-                <span class="m3-chip chip-tonal tabular-nums">${escHtml(pRank)}</span>
+                <span class="asteria-chip chip-tonal tabular-nums">${escHtml(pRank)}</span>
               </div>
               <div class="settings-hero-sub">${escHtml(pRegion)} · ${escHtml(pLevel)}</div>
             </div>
@@ -3238,7 +3238,7 @@
                   </div>
                 </div>
                 <div class="settings-inline-form">
-                  <input id="inp-riot-id" class="m3-input" type="text" placeholder="Nombre#TAG" value="${escHtml(s.player_riot_id || "")}" />
+                  <input id="inp-riot-id" class="asteria-input" type="text" placeholder="Nombre#TAG" value="${escHtml(s.player_riot_id || "")}" />
                   <button id="btn-save-account-identity" class="asteria-pill-btn primary" type="button">${escHtml(t("settings_save_btn"))}</button>
                 </div>
               </div>
@@ -3747,7 +3747,7 @@
                   </div>
                 </div>
                 <div class="settings-inline-form">
-                  <input id="inp-henrik-key" class="m3-input" type="password" placeholder="HDEV-..." value="${escHtml(s.henrik_api_key || "")}" />
+                  <input id="inp-henrik-key" class="asteria-input" type="password" placeholder="HDEV-..." value="${escHtml(s.henrik_api_key || "")}" />
                   <button id="btn-test-henrik" class="asteria-pill-btn" type="button">${escHtml(t("settings_test_btn"))}</button>
                   <button id="btn-save-api" class="asteria-pill-btn primary" type="button">${escHtml(t("settings_save_btn"))}</button>
                 </div>
@@ -3775,7 +3775,7 @@
                   </div>
                 </div>
                 <div class="settings-inline-form">
-                  <input id="inp-riot-id" class="m3-input" type="text" placeholder="Nombre#TAG" value="${escHtml(s.player_riot_id || "")}" />
+                  <input id="inp-riot-id" class="asteria-input" type="text" placeholder="Nombre#TAG" value="${escHtml(s.player_riot_id || "")}" />
                 </div>
               </div>
             </div>
@@ -4203,7 +4203,7 @@
                   </div>
                 </div>
                 <div class="settings-item-right">
-                  <span class="settings-status-pill">${escHtml(t("settings_material_badge"))}</span>
+                  <span class="settings-status-pill">${escHtml(t("settings_theme_badge"))}</span>
                 </div>
               </div>
 
@@ -4937,7 +4937,7 @@
 
       ${
         !isMaskedHidden && isSearchablePlayer(player)
-          ? `<button id="player-modal-search-btn" class="m3-btn m3-btn-filled" type="button">${escHtml(t("player_modal_inspect"))}</button>`
+          ? `<button id="player-modal-search-btn" class="asteria-btn asteria-btn-filled" type="button">${escHtml(t("player_modal_inspect"))}</button>`
           : `<div class="sub-muted">${escHtml(isMaskedHidden ? t("player_modal_hidden_note") : t("player_unsearchable"))}</div>`
       }
     `;

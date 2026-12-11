@@ -101,50 +101,8 @@
         "--accent-blue": "#5B8CFF",
         "--accent-blue-rgb": "91, 140, 255",
         "--accent-on": "#FFFFFF",
-
-        "--md-sys-color-primary": "#5B8CFF",
-        "--md-sys-color-on-primary": "#FFFFFF",
-        "--md-sys-color-primary-container": "rgba(91, 140, 255, 0.16)",
-        "--md-sys-color-on-primary-container": "#DCE7FF",
-
-        "--md-sys-color-secondary": "#C9C9D1",
-        "--md-sys-color-on-secondary": "#121216",
-        "--md-sys-color-secondary-container": "#1D1D23",
-        "--md-sys-color-on-secondary-container": "#ECECF1",
-
-        "--md-sys-color-tertiary": "#9B9BA6",
-        "--md-sys-color-on-tertiary": "#121216",
-        "--md-sys-color-tertiary-container": "#222229",
-        "--md-sys-color-on-tertiary-container": "#DFDFE6",
-
-        "--md-sys-color-surface": "#0B0B0E",
-        "--md-sys-color-surface-dim": "#000000",
-        "--md-sys-color-surface-container-lowest": "#08080B",
-        "--md-sys-color-surface-container-low": "#111115",
-        "--md-sys-color-surface-container": "#141418",
-        "--md-sys-color-surface-container-high": "#18181D",
-        "--md-sys-color-surface-container-highest": "#23232A",
-
-        "--md-sys-color-on-surface": "#F4F4F5",
-        "--md-sys-color-on-surface-variant": "#8E8E93",
-        "--md-sys-color-outline": "#63636B",
-        "--md-sys-color-outline-variant": "rgba(255, 255, 255, 0.06)",
-
-        "--md-primary-rgb": "91, 140, 255",
-        "--md-on-surface-rgb": "244, 244, 245",
-
-        "--md-win": "#34D399",
-        "--md-win-container": "rgba(52, 211, 153, 0.14)",
-        "--md-on-win-container": "#86EFAC",
-        "--md-loss": "#F87171",
-        "--md-loss-container": "rgba(248, 113, 113, 0.14)",
-        "--md-on-loss-container": "#FCA5A5",
-        "--md-ally-tint": "rgba(45, 212, 191, 0.08)",
-        "--md-ally-border": "rgba(45, 212, 191, 0.24)",
-        "--md-ally-accent": "#2DD4BF",
-        "--md-enemy-tint": "rgba(248, 113, 113, 0.08)",
-        "--md-enemy-border": "rgba(248, 113, 113, 0.24)",
-        "--md-enemy-accent": "#F87171",
+        "--text-primary-rgb": "244, 244, 245",
+        "--loss-on-soft": "#FCA5A5",
       };
     }
 
@@ -152,54 +110,12 @@
       "--accent-blue": "#3B6EF5",
       "--accent-blue-rgb": "59, 110, 245",
       "--accent-on": "#FFFFFF",
-
-      "--md-sys-color-primary": "#3B6EF5",
-      "--md-sys-color-on-primary": "#FFFFFF",
-      "--md-sys-color-primary-container": "rgba(59, 110, 245, 0.12)",
-      "--md-sys-color-on-primary-container": "#1D44B8",
-
-      "--md-sys-color-secondary": "#464854",
-      "--md-sys-color-on-secondary": "#FFFFFF",
-      "--md-sys-color-secondary-container": "#E9EBF1",
-      "--md-sys-color-on-secondary-container": "#1A1C24",
-
-      "--md-sys-color-tertiary": "#626575",
-      "--md-sys-color-on-tertiary": "#FFFFFF",
-      "--md-sys-color-tertiary-container": "#EFF0F5",
-      "--md-sys-color-on-tertiary-container": "#222530",
-
-      "--md-sys-color-surface": "#F6F7FA",
-      "--md-sys-color-surface-dim": "#E7E8ED",
-      "--md-sys-color-surface-container-lowest": "#FFFFFF",
-      "--md-sys-color-surface-container-low": "#F0F1F6",
-      "--md-sys-color-surface-container": "#FFFFFF",
-      "--md-sys-color-surface-container-high": "#F3F4F8",
-      "--md-sys-color-surface-container-highest": "#E5E7EE",
-
-      "--md-sys-color-on-surface": "#111217",
-      "--md-sys-color-on-surface-variant": "#5C5E6B",
-      "--md-sys-color-outline": "#7C7F8E",
-      "--md-sys-color-outline-variant": "rgba(15, 18, 28, 0.09)",
-
-      "--md-primary-rgb": "59, 110, 245",
-      "--md-on-surface-rgb": "17, 18, 23",
-
-      "--md-win": "#0E8F5B",
-      "--md-win-container": "rgba(14, 143, 91, 0.12)",
-      "--md-on-win-container": "#085B39",
-      "--md-loss": "#D13447",
-      "--md-loss-container": "rgba(209, 52, 71, 0.12)",
-      "--md-on-loss-container": "#8E1A2A",
-      "--md-ally-tint": "rgba(15, 157, 143, 0.09)",
-      "--md-ally-border": "rgba(15, 157, 143, 0.25)",
-      "--md-ally-accent": "#0F9D8F",
-      "--md-enemy-tint": "rgba(220, 62, 79, 0.08)",
-      "--md-enemy-border": "rgba(220, 62, 79, 0.24)",
-      "--md-enemy-accent": "#DC3E4F",
+      "--text-primary-rgb": "17, 18, 23",
+      "--loss-on-soft": "#8E1A2A",
     };
   }
 
-  function buildMaterialYouTokens(scheme, seedHex, mode) {
+  function buildAsteriaThemeTokens(scheme, seedHex, mode) {
     const isDark = mode !== "light";
     const base = buildMonochromeTokens(isDark);
     if (scheme === "monochrome") {
@@ -218,15 +134,10 @@
       "--accent-blue": accentHex,
       "--accent-blue-rgb": `${accentRgb.r}, ${accentRgb.g}, ${accentRgb.b}`,
       "--accent-on": onAccent,
-      "--md-sys-color-primary": accentHex,
-      "--md-sys-color-on-primary": onAccent,
-      "--md-sys-color-primary-container": `rgba(${accentRgb.r}, ${accentRgb.g}, ${accentRgb.b}, ${isDark ? "0.18" : "0.13"})`,
-      "--md-sys-color-on-primary-container": isDark ? toneColor(h, pSat, 90) : toneColor(h, pSat, 24),
-      "--md-primary-rgb": `${accentRgb.r}, ${accentRgb.g}, ${accentRgb.b}`,
     };
   }
 
-  function applyMaterialYouTheme(schemeOrSeed, seedOrMode, maybeMode) {
+  function applyAsteriaTheme(schemeOrSeed, seedOrMode, maybeMode) {
     let scheme = "monochrome";
     let seedHex = "#5B8CFF";
     let mode = "dark";
@@ -240,7 +151,7 @@
       mode = seedOrMode === "light" ? "light" : "dark";
     }
 
-    const tokens = buildMaterialYouTokens(scheme, seedHex, mode);
+    const tokens = buildAsteriaThemeTokens(scheme, seedHex, mode);
     const root = document.documentElement;
     root.setAttribute("data-theme", mode);
     root.setAttribute("data-scheme", scheme);
@@ -252,6 +163,6 @@
 
   global.AsteriaTheme = {
     PRESET_PALETTES,
-    applyMaterialYouTheme,
+    applyAsteriaTheme,
   };
 })(window);

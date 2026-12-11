@@ -6,10 +6,6 @@
   --font-sans: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
 
-  --md-font-display: var(--font-display);
-  --md-font-sans: var(--font-sans);
-  --md-font-mono: var(--font-mono);
-
   /* Radii */
   --radius-viewport: 16px;
   --radius-hero: 18px;
@@ -18,18 +14,10 @@
   --radius-sm: 8px;
   --radius-pill: 9999px;
 
-  --md-shape-xs: 8px;
-  --md-shape-sm: 10px;
-  --md-shape-md: 12px;
-  --md-shape-lg: 14px;
-  --md-shape-xl: 18px;
-  --md-shape-full: 9999px;
-
   /* Motion */
   --ease-standard: cubic-bezier(0.16, 1, 0.3, 1);
   --dur-fast: 150ms;
   --dur-med: 200ms;
-  --md-motion-standard: var(--ease-standard);
 
   /* Layout geometry */
   --rail-width: 64px;
@@ -57,6 +45,7 @@
 
   /* Text hierarchy */
   --text-primary: #F4F4F5;
+  --text-primary-rgb: 244, 244, 245;
   --text-secondary: #8E8E93;
   --text-muted: #63636B;
 
@@ -74,56 +63,12 @@
   --win-green-soft: rgba(52, 211, 153, 0.14);
   --loss-red: #FF4655;
   --loss-red-soft: rgba(255, 70, 85, 0.14);
+  --loss-on-soft: #FCA5A5;
   --live-dot: #34D399;
 
   /* Crisp shadows (reserved only for floating modals/tooltips, not heavy card elevation) */
   --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.08);
   --shadow-tooltip: 0 12px 30px rgba(0, 0, 0, 0.56);
-  --md-elevation-1: 0 4px 16px rgba(0, 0, 0, 0.34);
-  --md-elevation-2: var(--shadow-modal);
-
-  /* Backwards-compatible M3 token aliases hydrated by theme-engine.js */
-  --md-sys-color-primary: #5B8CFF;
-  --md-sys-color-on-primary: #FFFFFF;
-  --md-sys-color-primary-container: rgba(91, 140, 255, 0.16);
-  --md-sys-color-on-primary-container: #DCE7FF;
-  --md-sys-color-secondary: #C8C8D0;
-  --md-sys-color-on-secondary: #121216;
-  --md-sys-color-secondary-container: #1D1D23;
-  --md-sys-color-on-secondary-container: #EAEAEF;
-  --md-sys-color-tertiary: #9B9BA6;
-  --md-sys-color-on-tertiary: #121216;
-  --md-sys-color-tertiary-container: #222229;
-  --md-sys-color-on-tertiary-container: #DCDCE2;
-
-  --md-sys-color-surface: var(--viewport-bg);
-  --md-sys-color-surface-dim: var(--shell-bg);
-  --md-sys-color-surface-container-lowest: #09090C;
-  --md-sys-color-surface-container-low: #111115;
-  --md-sys-color-surface-container: var(--card-bg);
-  --md-sys-color-surface-container-high: var(--card-elevated);
-  --md-sys-color-surface-container-highest: #24242B;
-
-  --md-sys-color-on-surface: var(--text-primary);
-  --md-sys-color-on-surface-variant: var(--text-secondary);
-  --md-sys-color-outline: var(--text-muted);
-  --md-sys-color-outline-variant: var(--border-hairline);
-
-  --md-primary-rgb: 91, 140, 255;
-  --md-on-surface-rgb: 244, 244, 245;
-
-  --md-win: var(--win-green);
-  --md-win-container: var(--win-green-soft);
-  --md-on-win-container: #86EFAC;
-  --md-loss: var(--enemy-coral);
-  --md-loss-container: var(--loss-red-soft);
-  --md-on-loss-container: #FCA5A5;
-  --md-ally-tint: rgba(45, 212, 191, 0.08);
-  --md-ally-border: rgba(45, 212, 191, 0.24);
-  --md-ally-accent: var(--ally-teal);
-  --md-enemy-tint: rgba(248, 113, 113, 0.08);
-  --md-enemy-border: rgba(248, 113, 113, 0.24);
-  --md-enemy-accent: var(--enemy-coral);
 }
 
 html[data-theme="light"] {
@@ -144,6 +89,7 @@ html[data-theme="light"] {
   --hover-surface: rgba(15, 18, 28, 0.06);
 
   --text-primary: #111217;
+  --text-primary-rgb: 17, 18, 23;
   --text-secondary: #5C5E6B;
   --text-muted: #7C7F8E;
 
@@ -159,6 +105,7 @@ html[data-theme="light"] {
   --win-green-soft: rgba(14, 143, 91, 0.12);
   --loss-red: #D13447;
   --loss-red-soft: rgba(209, 52, 71, 0.12);
+  --loss-on-soft: #8E1A2A;
   --live-dot: #10B981;
 
   --shadow-modal: 0 24px 60px rgba(15, 18, 28, 0.22), 0 0 0 1px rgba(15, 18, 28, 0.08);

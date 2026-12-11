@@ -287,7 +287,7 @@ class TestDemoAssetsIconsAndServer(unittest.TestCase):
                         "/assets/asteria-icon.png",
                         "/assets/asteria.ico",
                         "/styles/tokens.css",
-                        "/styles/material-you.css",
+                        "/styles/asteria-ui.css",
                         "/styles/app.css",
                         "/js/theme-engine.js",
                         "/js/i18n.js",

@@ -359,7 +359,7 @@ html[data-scheme="accent"] .asteria-brand-mark .logo-star {
   height: 210px;
   pointer-events: none;
   z-index: 0;
-  background-image: radial-gradient(circle, rgba(var(--md-on-surface-rgb), 0.9) 1.05px, transparent 1.25px);
+  background-image: radial-gradient(circle, rgba(var(--text-primary-rgb), 0.9) 1.05px, transparent 1.25px);
   background-size: 7px 7px;
   opacity: 0.055;
   -webkit-mask-image: radial-gradient(ellipse 82% 86% at 88% 12%, #000 0%, rgba(0, 0, 0, 0.45) 48%, transparent 80%);
@@ -1143,7 +1143,7 @@ html[data-theme="light"] .seg-btn.active {
   gap: 12px;
   padding: 12px 18px;
   border-bottom: 1px solid var(--border-hairline);
-  background: rgba(var(--md-on-surface-rgb), 0.015);
+  background: rgba(var(--text-primary-rgb), 0.015);
 }
 
 .team-card-header.ally {
@@ -2717,8 +2717,8 @@ html[data-theme="light"] .setting-hint-warn {
   width: 100%;
 }
 
-.settings-inline-form .m3-input,
-.settings-inline-form .m3-select {
+.settings-inline-form .asteria-input,
+.settings-inline-form .asteria-native-select {
   flex: 1;
   min-width: 0;
 }

@@ -554,11 +554,11 @@ class AssetsService:
         session = requests.Session()
         session.headers["User-Agent"] = "AsteriaTracker/1.0"
         try:
-            ver_res = session.get(f"{VALORANT_API_BASE}/version", timeout=6).json()
-            tiers_res = session.get(f"{VALORANT_API_BASE}/competitivetiers", timeout=8).json()
-            agents_res = session.get(f"{VALORANT_API_BASE}/agents?isPlayableCharacter=true", timeout=8).json()
-            maps_res = session.get(f"{VALORANT_API_BASE}/maps", timeout=8).json()
-            seasons_res = session.get(f"{VALORANT_API_BASE}/seasons", timeout=8).json()
+            ver_res = session.get(f"{VALORANT_API_BASE}/version", timeout=(2.5, 5)).json()
+            tiers_res = session.get(f"{VALORANT_API_BASE}/competitivetiers", timeout=(3, 8)).json()
+            agents_res = session.get(f"{VALORANT_API_BASE}/agents?isPlayableCharacter=true", timeout=(3, 8)).json()
+            maps_res = session.get(f"{VALORANT_API_BASE}/maps", timeout=(3, 8)).json()
+            seasons_res = session.get(f"{VALORANT_API_BASE}/seasons", timeout=(3, 8)).json()
 
             payload = {
                 "fetched_at": time.time(),

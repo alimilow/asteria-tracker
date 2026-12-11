@@ -698,6 +698,10 @@ class Win32TrayAdapter:
                 if msg == WM_APP_TRAY_CALLBACK:
                     evt = int(lparam) & 0xFFFF
                     if evt in (WM_LBUTTONUP, WM_LBUTTONDBLCLK):
+                        try:
+                            self._user32.SetForegroundWindow(wintypes.HWND(hwnd))
+                        except Exception:
+                            pass
                         on_left_click()
                     elif evt in (WM_RBUTTONUP, WM_CONTEXTMENU):
                         on_right_click()
