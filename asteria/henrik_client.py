@@ -74,11 +74,58 @@ class HenrikClient:
         self._session.headers["User-Agent"] = "AsteriaTracker/1.0"
         self._base_cache: dict[tuple[str, str, str, str], tuple[float, dict[str, Any], str, dict[str, Any], dict[str, Any], list[dict[str, Any]]]] = {}
         self._matches_cache: dict[tuple[str, str, str, str, str], tuple[float, list[dict[str, Any]]]] = {}
+        self._puuid_unreachable_until: float = 0.0
+        self._puuid_fail_cooldown: float = 60.0
+        self._puuid_rate_limited_until: float = 0.0
+        self._puuid_auth_blocked: dict[str, float] = {}
+        self._puuid_miss_cache: dict[str, float] = {}
+        self._puuid_miss_ttl: float = 600.0
+        self._last_puuid_outcome: str = ""
+        self._last_puuid_retry_after: float = 0.0
 
     def clear_cache(self) -> None:
         with self._lock:
             self._base_cache.clear()
             self._matches_cache.clear()
+            self._puuid_unreachable_until = 0.0
+            self._puuid_rate_limited_until = 0.0
+            self._puuid_auth_blocked.clear()
+            self._puuid_miss_cache.clear()
+
+    def is_puuid_lookup_in_cooldown(self, api_key: str = "") -> bool:
+        now = time.monotonic()
+        with self._lock:
+            if now < self._puuid_unreachable_until or now < self._puuid_rate_limited_until:
+                return True
+            clean_key = str(api_key or "").strip()
+            if clean_key:
+                key_hash = hashlib.sha256(clean_key.encode("utf-8")).hexdigest()[:12]
+                if now < self._puuid_auth_blocked.get(key_hash, 0.0):
+                    return True
+            return False
+
+    def is_puuid_known_miss(self, puuid: str) -> bool:
+        clean = str(puuid or "").strip()
+        if not clean:
+            return True
+        now = time.monotonic()
+        with self._lock:
+            exp = self._puuid_miss_cache.get(clean, 0.0)
+            if exp > now:
+                return True
+            if exp:
+                self._puuid_miss_cache.pop(clean, None)
+            return False
+
+    def puuid_cooldown_remaining(self, api_key: str = "") -> float:
+        now = time.monotonic()
+        with self._lock:
+            rem = max(0.0, self._puuid_unreachable_until - now, self._puuid_rate_limited_until - now)
+            clean_key = str(api_key or "").strip()
+            if clean_key:
+                key_hash = hashlib.sha256(clean_key.encode("utf-8")).hexdigest()[:12]
+                rem = max(rem, self._puuid_auth_blocked.get(key_hash, 0.0) - now)
+            return rem
 
     def _get(self, path: str, api_key: str) -> dict[str, Any]:
         headers = {"Authorization": api_key.strip()} if api_key.strip() else {}
@@ -116,19 +163,52 @@ class HenrikClient:
         clean_key = str(api_key or "").strip()
         if not clean_puuid or not clean_key:
             return None
+        with self._lock:
+            if time.monotonic() < self._puuid_unreachable_until:
+                self._last_puuid_outcome = "network_error"
+                return None
         enc_puuid = quote(clean_puuid)
         headers = {"Authorization": clean_key}
+        last_code = 0
         for path in (
             f"/valorant/v2/by-puuid/account/{enc_puuid}",
             f"/valorant/v1/by-puuid/account/{enc_puuid}",
         ):
             try:
-                res = self._session.get(f"{HENRIK_BASE}{path}", headers=headers, timeout=6)
+                res = self._session.get(f"{HENRIK_BASE}{path}", headers=headers, timeout=(1.5, 3.5))
             except requests.RequestException:
+                with self._lock:
+                    self._puuid_unreachable_until = time.monotonic() + self._puuid_fail_cooldown
+                    self._last_puuid_outcome = "network_error"
+                    self._last_puuid_retry_after = self._puuid_fail_cooldown
                 return None
-            if res.status_code in (401, 403, 429):
+            last_code = int(getattr(res, "status_code", 0) or 0)
+            if last_code in (401, 403):
+                with self._lock:
+                    self._last_puuid_outcome = "auth_error"
+                    self._last_puuid_retry_after = 300.0
                 return None
-            if res.status_code == 200:
+            if last_code == 429:
+                wait_s = 30.0
+                try:
+                    raw_ra = str(
+                        (res.headers or {}).get("Retry-After")
+                        or (res.headers or {}).get("x-ratelimit-reset")
+                        or ""
+                    ).strip()
+                    if raw_ra:
+                        wait_s = max(5.0, min(120.0, float(raw_ra)))
+                except (ValueError, TypeError):
+                    wait_s = 30.0
+                with self._lock:
+                    self._last_puuid_outcome = "rate_limited"
+                    self._last_puuid_retry_after = wait_s
+                return None
+            if last_code == 200:
+                with self._lock:
+                    self._puuid_unreachable_until = 0.0
+                    self._last_puuid_outcome = "ok"
+                    self._last_puuid_retry_after = 0.0
                 try:
                     data = (res.json() or {}).get("data")
                 except ValueError:
@@ -138,6 +218,43 @@ class HenrikClient:
                     tag = str(data.get("tag") or "").strip()
                     if name:
                         return (name, tag or "VAL")
+        with self._lock:
+            self._last_puuid_outcome = "not_found" if last_code == 404 else "miss"
+            self._last_puuid_retry_after = self._puuid_miss_ttl if last_code == 404 else 30.0
+        return None
+
+    def lookup_name_by_puuid_smart(self, puuid: str, api_key: str) -> tuple[str, str] | None:
+        """Quota-aware wrapper around `lookup_name_by_puuid` with 404 negative cache & 429/401 cooldowns."""
+        clean_puuid = str(puuid or "").strip()
+        clean_key = str(api_key or "").strip()
+        if not clean_puuid or not clean_key:
+            return None
+        if self.is_puuid_lookup_in_cooldown(clean_key) or self.is_puuid_known_miss(clean_puuid):
+            return None
+
+        with self._lock:
+            self._last_puuid_outcome = ""
+            self._last_puuid_retry_after = 0.0
+        pair = self.lookup_name_by_puuid(clean_puuid, clean_key)
+        if pair is not None:
+            with self._lock:
+                self._puuid_miss_cache.pop(clean_puuid, None)
+            return pair
+
+        now = time.monotonic()
+        with self._lock:
+            outcome = self._last_puuid_outcome
+            retry_s = self._last_puuid_retry_after
+            if outcome == "rate_limited":
+                self._puuid_rate_limited_until = max(self._puuid_rate_limited_until, now + max(5.0, retry_s))
+            elif outcome == "auth_error":
+                key_hash = hashlib.sha256(clean_key.encode("utf-8")).hexdigest()[:12]
+                self._puuid_auth_blocked[key_hash] = max(self._puuid_auth_blocked.get(key_hash, 0.0), now + 300.0)
+            elif outcome == "not_found":
+                self._puuid_miss_cache[clean_puuid] = now + self._puuid_miss_ttl
+                while len(self._puuid_miss_cache) > 500:
+                    oldest = next(iter(self._puuid_miss_cache))
+                    self._puuid_miss_cache.pop(oldest, None)
         return None
 
     def _get_base_player_data(

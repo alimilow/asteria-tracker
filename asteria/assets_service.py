@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
@@ -9,15 +10,20 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
 
 from .config import get_app_data_dir
 
 VALORANT_API_BASE = "https://valorant-api.com/v1"
+VALORANT_MEDIA_HOST = "media.valorant-api.com"
 DEFAULT_TIER_EPISODE_UUID = "03621f52-342b-cf4e-4f86-9350a49c6d04"
-DEFAULT_CLIENT_VERSION = "release-13.10-shipping-18-5893614"
+DEFAULT_CLIENT_VERSION = "release-13.11-shipping-8-6022148"
 CACHE_TTL_SECONDS = 86400
+_MAX_MEDIA_BYTES = 4 * 1024 * 1024
+_SHARED_API_UNREACHABLE_UNTIL: float = 0.0
+_SHARED_API_LOCK = threading.Lock()
 
 MODE_LABELS = {
     "all": "Todos",
@@ -405,24 +411,36 @@ FALLBACK_MAPS = [
 ]
 
 FALLBACK_AGENTS = [
-    ("dade69b4-4f5a-8528-247b-219e5a1facd6", "Fade", "Iniciador"),
-    ("bb2a4828-46eb-8cd1-e765-15848195d751", "Neon", "Duelista"),
-    ("1dbf2edd-4729-0984-3115-daa5eed44993", "Clove", "Controlador"),
-    ("efba5359-4016-a1e5-7626-b1ae76895940", "Vyse", "Centinela"),
-    ("a3bfb853-43b2-7238-a4f1-ad90e9e46bcc", "Reyna", "Duelista"),
-    ("569fdd95-4d10-43ab-ca70-79becc718b46", "Sage", "Centinela"),
-    ("add6443a-41bd-e414-f6ad-e58d267f4e95", "Jett", "Duelista"),
-    ("8e253930-4c05-31dd-1b6c-968525494517", "Omen", "Controlador"),
-    ("320b2a48-4d9b-a075-30f1-1f93a9b638fa", "Sova", "Iniciador"),
-    ("117ed9e3-49f3-6512-3ccf-0cada7e3823b", "Cypher", "Centinela"),
-    ("1e58de9c-4950-5125-93e9-a0aee9f98746", "Killjoy", "Centinela"),
-    ("0e38b510-41a8-5780-5e8f-568b2a4f2d6c", "Iso", "Duelista"),
-    ("b444168c-4e35-8076-db47-ef9bf368f384", "Tejo", "Iniciador"),
-    ("df1cb487-4902-002e-5c17-d28e83e78588", "Waylay", "Duelista"),
     ("e370fa57-4757-3604-3648-499e1f642d3f", "Gekko", "Iniciador"),
-    ("f94c3b30-42be-e959-889c-5aa313dba261", "Raze", "Duelista"),
+    ("dade69b4-4f5a-8528-247b-219e5a1facd6", "Fade", "Iniciador"),
     ("5f8d3a7f-467b-97f3-062c-13acf203c006", "Breach", "Iniciador"),
     ("cc8b64c8-4b25-4ff9-6e7f-37b4da43d235", "Deadlock", "Centinela"),
+    ("b444168c-4e35-8076-db47-ef9bf368f384", "Tejo", "Iniciador"),
+    ("f94c3b30-42be-e959-889c-5aa313dba261", "Raze", "Duelista"),
+    ("22697a3d-45bf-8dd7-4fec-84a9e28c69d7", "Chamber", "Centinela"),
+    ("601dbbe7-43ce-be57-2a40-4abd24953621", "KAY/O", "Iniciador"),
+    ("6f2a04ca-43e0-be17-7f36-b3908627744d", "Skye", "Iniciador"),
+    ("117ed9e3-49f3-6512-3ccf-0cada7e3823b", "Cypher", "Centinela"),
+    ("320b2a48-4d9b-a075-30f1-1f93a9b638fa", "Sova", "Iniciador"),
+    ("7c8a4701-4de6-9355-b254-e09bc2a34b72", "Miks", "Controlador"),
+    ("1e58de9c-4950-5125-93e9-a0aee9f98746", "Killjoy", "Centinela"),
+    ("95b78ed7-4637-86d9-7e41-71ba8c293152", "Harbor", "Controlador"),
+    ("efba5359-4016-a1e5-7626-b1ae76895940", "Vyse", "Centinela"),
+    ("707eab51-4836-f488-046a-cda6bf494859", "Viper", "Controlador"),
+    ("ddd5a15c-4fbe-42fa-3789-11a55ca5ee04", "Hush", "Duelista"),
+    ("eb93336a-449b-9c1b-0a54-a891f7921d69", "Phoenix", "Duelista"),
+    ("92eeef5d-43b5-1d4a-8d03-b3927a09034b", "Veto", "Centinela"),
+    ("41fb69c1-4189-7b37-f117-bcaf1e96f1bf", "Astra", "Controlador"),
+    ("9f0d8ba9-4140-b941-57d3-a7ad57c6b417", "Brimstone", "Controlador"),
+    ("0e38b510-41a8-5780-5e8f-568b2a4f2d6c", "Iso", "Duelista"),
+    ("1dbf2edd-4729-0984-3115-daa5eed44993", "Clove", "Controlador"),
+    ("bb2a4828-46eb-8cd1-e765-15848195d751", "Neon", "Duelista"),
+    ("7f94d92c-4234-0a36-9646-3a87eb8b5c89", "Yoru", "Duelista"),
+    ("df1cb487-4902-002e-5c17-d28e83e78588", "Waylay", "Duelista"),
+    ("569fdd95-4d10-43ab-ca70-79becc718b46", "Sage", "Centinela"),
+    ("a3bfb853-43b2-7238-a4f1-ad90e9e46bcc", "Reyna", "Duelista"),
+    ("8e253930-4c05-31dd-1b6c-968525494517", "Omen", "Controlador"),
+    ("add6443a-41bd-e414-f6ad-e58d267f4e95", "Jett", "Duelista"),
 ]
 
 
@@ -457,8 +475,16 @@ class AssetsService:
         base = Path(cache_dir) if cache_dir else get_app_data_dir() / "cache"
         base.mkdir(parents=True, exist_ok=True)
         self._cache_path = base / "valorant_assets.json"
+        self._media_cache_dir = base / "media"
+        self._media_cache_dir.mkdir(parents=True, exist_ok=True)
         self._loaded = False
         self._online_loaded = False
+        self._api_unreachable_until: float = 0.0
+        self._media_unreachable_until: float = 0.0
+        self._refresh_in_flight = False
+        self._prefetch_started = False
+        self._media_session = requests.Session()
+        self._media_session.headers["User-Agent"] = "AsteriaTracker/1.0"
         self._client_version = DEFAULT_CLIENT_VERSION
         self._tiers: dict[int, dict[str, Any]] = {}
         self._agents_by_uuid: dict[str, dict[str, Any]] = {}
@@ -527,38 +553,87 @@ class AssetsService:
             }
 
     def ensure_loaded(self, force_refresh: bool = False) -> None:
+        start_bg_refresh = False
         with self._lock:
             if self._loaded and not force_refresh:
                 return
-            if not force_refresh and self._load_from_disk_cache():
+            if not force_refresh:
+                loaded_disk, is_fresh = self._load_from_disk_cache()
+                if loaded_disk:
+                    self._loaded = True
+                    if not is_fresh and not self._refresh_in_flight:
+                        self._refresh_in_flight = True
+                        start_bg_refresh = True
+                else:
+                    self._refresh_from_api()
+                    self._loaded = True
+            else:
+                if not self._loaded:
+                    self._load_from_disk_cache()
+                self._api_unreachable_until = 0.0
+                self._media_unreachable_until = 0.0
+                self._refresh_from_api(ignore_shared_cooldown=True)
                 self._loaded = True
-                return
-            self._refresh_from_api()
-            self._loaded = True
 
-    def _load_from_disk_cache(self) -> bool:
+        if start_bg_refresh:
+            threading.Thread(
+                target=self._background_refresh_worker,
+                daemon=True,
+                name="AsteriaAssetsRefresh",
+            ).start()
+
+    def refresh_async(self) -> None:
+        """Reset cooldowns and refresh assets metadata in a background thread without blocking callers."""
+        with self._lock:
+            self._api_unreachable_until = 0.0
+            self._media_unreachable_until = 0.0
+            if self._refresh_in_flight:
+                return
+            self._refresh_in_flight = True
+        threading.Thread(
+            target=self._background_refresh_worker,
+            daemon=True,
+            name="AsteriaAssetsRefresh",
+        ).start()
+
+    def _background_refresh_worker(self) -> None:
+        try:
+            self._refresh_from_api()
+        finally:
+            with self._lock:
+                self._refresh_in_flight = False
+
+    def _load_from_disk_cache(self) -> tuple[bool, bool]:
         if not self._cache_path.exists():
-            return False
+            return False, False
         try:
             payload = json.loads(self._cache_path.read_text(encoding="utf-8"))
             fetched_at = float(payload.get("fetched_at", 0))
-            if time.time() - fetched_at > CACHE_TTL_SECONDS:
-                return False
+            is_fresh = (time.time() - fetched_at) <= CACHE_TTL_SECONDS
             self._ingest_api_payload(payload)
             self._online_loaded = True
-            return True
+            return True, is_fresh
         except (OSError, ValueError, TypeError, KeyError):
-            return False
+            return False, False
 
-    def _refresh_from_api(self) -> None:
+    def _refresh_from_api(self, *, ignore_shared_cooldown: bool = False) -> None:
+        global _SHARED_API_UNREACHABLE_UNTIL
+        now = time.monotonic()
+        with self._lock:
+            if now < self._api_unreachable_until:
+                return
+        if not ignore_shared_cooldown:
+            with _SHARED_API_LOCK:
+                if now < _SHARED_API_UNREACHABLE_UNTIL:
+                    return
         session = requests.Session()
         session.headers["User-Agent"] = "AsteriaTracker/1.0"
         try:
-            ver_res = session.get(f"{VALORANT_API_BASE}/version", timeout=(2.5, 5)).json()
-            tiers_res = session.get(f"{VALORANT_API_BASE}/competitivetiers", timeout=(3, 8)).json()
-            agents_res = session.get(f"{VALORANT_API_BASE}/agents?isPlayableCharacter=true", timeout=(3, 8)).json()
-            maps_res = session.get(f"{VALORANT_API_BASE}/maps", timeout=(3, 8)).json()
-            seasons_res = session.get(f"{VALORANT_API_BASE}/seasons", timeout=(3, 8)).json()
+            ver_res = session.get(f"{VALORANT_API_BASE}/version", timeout=(1.2, 4.0)).json()
+            tiers_res = session.get(f"{VALORANT_API_BASE}/competitivetiers", timeout=(2.0, 6.0)).json()
+            agents_res = session.get(f"{VALORANT_API_BASE}/agents?isPlayableCharacter=true", timeout=(2.0, 6.0)).json()
+            maps_res = session.get(f"{VALORANT_API_BASE}/maps", timeout=(2.0, 6.0)).json()
+            seasons_res = session.get(f"{VALORANT_API_BASE}/seasons", timeout=(2.0, 6.0)).json()
 
             payload = {
                 "fetched_at": time.time(),
@@ -568,14 +643,149 @@ class AssetsService:
                 "maps": maps_res.get("data") or [],
                 "seasons": seasons_res.get("data") or [],
             }
-            self._ingest_api_payload(payload)
-            self._online_loaded = True
+            with self._lock:
+                self._ingest_api_payload(payload)
+                self._online_loaded = True
+                self._api_unreachable_until = 0.0
+            with _SHARED_API_LOCK:
+                _SHARED_API_UNREACHABLE_UNTIL = 0.0
             tmp = self._cache_path.with_suffix(".tmp")
             tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
             tmp.replace(self._cache_path)
+        except requests.RequestException:
+            until = time.monotonic() + 90.0
+            with self._lock:
+                self._api_unreachable_until = until
+            with _SHARED_API_LOCK:
+                _SHARED_API_UNREACHABLE_UNTIL = max(_SHARED_API_UNREACHABLE_UNTIL, until)
         except Exception:
-            # Keep fallbacks gracefully if user is offline
+            # Keep stale disk cache or built-in fallbacks gracefully if user is offline
             pass
+
+    @staticmethod
+    def is_allowed_media_url(url: str) -> bool:
+        raw = str(url or "").strip()
+        if not raw:
+            return False
+        try:
+            parsed = urlparse(raw)
+        except ValueError:
+            return False
+        if parsed.scheme != "https":
+            return False
+        if (parsed.hostname or "").lower() != VALORANT_MEDIA_HOST:
+            return False
+        if not parsed.path or ".." in parsed.path:
+            return False
+        return True
+
+    def _media_cache_file(self, url: str) -> Path:
+        parsed_path = urlparse(url).path.lower()
+        ext = ".png"
+        for cand in (".png", ".webp", ".jpg", ".jpeg", ".svg"):
+            if parsed_path.endswith(cand):
+                ext = cand
+                break
+        digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:32]
+        return self._media_cache_dir / f"{digest}{ext}"
+
+    @staticmethod
+    def _mime_for_media_path(path: Path) -> str:
+        suf = path.suffix.lower()
+        if suf == ".webp":
+            return "image/webp"
+        if suf in (".jpg", ".jpeg"):
+            return "image/jpeg"
+        if suf == ".svg":
+            return "image/svg+xml"
+        return "image/png"
+
+    def get_cached_media(self, url: str) -> tuple[bytes | None, str, str]:
+        """Serve an allowlisted media.valorant-api.com image from local disk cache or fetch & cache it.
+
+        Returns `(bytes_or_none, mime_type, status)` where status is one of:
+        `"hit"`, `"fetched"`, `"redirect"`, or `"invalid"`.
+        """
+        clean_url = str(url or "").strip()
+        if not self.is_allowed_media_url(clean_url):
+            return None, "", "invalid"
+
+        cache_file = self._media_cache_file(clean_url)
+        if cache_file.is_file():
+            try:
+                data = cache_file.read_bytes()
+                if data:
+                    return data, self._mime_for_media_path(cache_file), "hit"
+            except OSError:
+                pass
+
+        with self._lock:
+            if time.monotonic() < self._media_unreachable_until:
+                return None, "", "redirect"
+
+        try:
+            res = self._media_session.get(clean_url, timeout=(2.0, 4.0))
+        except requests.RequestException:
+            with self._lock:
+                self._media_unreachable_until = time.monotonic() + 60.0
+            return None, "", "redirect"
+        except Exception:
+            return None, "", "redirect"
+
+        if res.status_code != 200:
+            return None, "", "redirect"
+
+        ctype = str(res.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if not ctype.startswith("image/"):
+            return None, "", "redirect"
+
+        raw = res.content or b""
+        if not raw or len(raw) > _MAX_MEDIA_BYTES:
+            return None, "", "redirect"
+
+        with self._lock:
+            self._media_unreachable_until = 0.0
+        try:
+            tmp = cache_file.with_suffix(cache_file.suffix + ".tmp")
+            tmp.write_bytes(raw)
+            tmp.replace(cache_file)
+        except OSError:
+            pass
+        return raw, ctype, "fetched"
+
+    def start_media_prefetch(self) -> None:
+        """Opportunistically pre-cache agent & rank icons in the background when media CDN is online."""
+        with self._lock:
+            if self._prefetch_started or not self._online_loaded:
+                return
+            self._prefetch_started = True
+            urls: list[str] = []
+            for a in self._agents_by_uuid.values():
+                u = str(a.get("icon") or "").strip()
+                if u and self.is_allowed_media_url(u):
+                    urls.append(u)
+            for t in self._tiers.values():
+                for k in ("small_icon", "large_icon"):
+                    u = str(t.get(k) or "").strip()
+                    if u and self.is_allowed_media_url(u):
+                        urls.append(u)
+                        break
+
+        unique_urls = list(dict.fromkeys(urls))
+        if not unique_urls:
+            return
+
+        def _worker() -> None:
+            for u in unique_urls:
+                with self._lock:
+                    if time.monotonic() < self._media_unreachable_until:
+                        return
+                cache_file = self._media_cache_file(u)
+                if cache_file.is_file() and cache_file.stat().st_size > 0:
+                    continue
+                self.get_cached_media(u)
+
+        threading.Thread(target=_worker, daemon=True, name="AsteriaMediaPrefetch").start()
 
     def _ingest_api_payload(self, payload: dict[str, Any]) -> None:
         version = payload.get("version") or {}

@@ -145,6 +145,7 @@
       form_tip: "{result} ({sign} RR · {map})",
       wr_short: "{wr}% WR",
       matches_count: "{n} partidas",
+      matches_count_one: "{n} partida",
 
       filter_mode: "Modo",
       filter_act: "Acto",
@@ -639,6 +640,7 @@
       form_tip: "{result} ({sign} RR · {map})",
       wr_short: "{wr}% WR",
       matches_count: "{n} matches",
+      matches_count_one: "{n} match",
 
       filter_mode: "Mode",
       filter_act: "Act",

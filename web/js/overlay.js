@@ -20,6 +20,15 @@
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#18181D"/></svg>'
     );
 
+  function mediaImgUrl(rawUrl) {
+    const clean = String(rawUrl || "").trim();
+    if (!clean) return "";
+    if (clean.startsWith("https://media.valorant-api.com/")) {
+      return `/api/media?url=${encodeURIComponent(clean)}`;
+    }
+    return clean;
+  }
+
   const SHORT_RANK_MAP = {
     "Sin rango": "Unr",
     Unranked: "Unr",
@@ -145,10 +154,10 @@
     const I = i18n();
     const isLobby = Boolean(p.in_lobby);
     const avatar = isLobby
-      ? p.player_card || p.current_tier?.small_icon || FALLBACK_IMG
-      : p.agent?.icon || FALLBACK_IMG;
-    const rankIcon = p.current_tier?.small_icon || p.current_tier?.large_icon || FALLBACK_IMG;
-    const peakIcon = p.peak_tier?.small_icon || p.peak_tier?.large_icon || "";
+      ? mediaImgUrl(p.player_card || p.current_tier?.small_icon) || FALLBACK_IMG
+      : mediaImgUrl(p.agent?.icon) || FALLBACK_IMG;
+    const rankIcon = mediaImgUrl(p.current_tier?.small_icon || p.current_tier?.large_icon) || FALLBACK_IMG;
+    const peakIcon = mediaImgUrl(p.peak_tier?.small_icon || p.peak_tier?.large_icon) || "";
     const isSyncing = Boolean(p.rank_loading) && Number(p.current_tier?.tier || 0) === 0;
     const rankLabel = isSyncing
       ? "..."
@@ -253,7 +262,7 @@
       avgTier && Number(avgTier.tier || 0) >= 3
         ? `
           <span class="ov-avg-chip">
-            <img src="${esc(avgTier.small_icon || avgTier.large_icon || FALLBACK_IMG)}" alt="" onerror="this.style.display='none'" />
+            <img src="${esc(mediaImgUrl(avgTier.small_icon || avgTier.large_icon) || FALLBACK_IMG)}" alt="" onerror="this.style.display='none'" />
             <span>${esc(formatCompactRank(avgTier.name, lang))}</span>
           </span>
         `
@@ -352,7 +361,7 @@
       avgTier && Number(avgTier.tier || 0) >= 3
         ? `
           <span class="ov-team-avg">
-            <img src="${esc(avgTier.small_icon || avgTier.large_icon || FALLBACK_IMG)}" alt="" onerror="this.style.display='none'" />
+            <img src="${esc(mediaImgUrl(avgTier.small_icon || avgTier.large_icon) || FALLBACK_IMG)}" alt="" onerror="this.style.display='none'" />
             <span>${esc(I.localizeRankName(avgTier.name, lang))}</span>
           </span>
         `
@@ -413,7 +422,7 @@
               </div>
               ${
                 avg && Number(avg.tier || 0) >= 3
-                  ? `<span class="ov-team-avg"><img src="${esc(avg.small_icon || avg.large_icon || FALLBACK_IMG)}" alt="" onerror="this.style.display='none'" /><span>${esc(I.localizeRankName(avg.name, lang))}</span></span>`
+                  ? `<span class="ov-team-avg"><img src="${esc(mediaImgUrl(avg.small_icon || avg.large_icon) || FALLBACK_IMG)}" alt="" onerror="this.style.display='none'" /><span>${esc(I.localizeRankName(avg.name, lang))}</span></span>`
                   : ""
               }
             </div>

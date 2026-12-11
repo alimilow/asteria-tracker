@@ -1,113 +1,127 @@
-/* Asteria Tracker · Framed Dark/Light Design Tokens */
+/* Asteria Tracker · Carbon Monochrome Design Tokens (Dashboard Only) */
 
 :root {
   /* Typography */
-  --font-display: 'Outfit', 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+  --font-display: 'Inter', 'Segoe UI Variable Display', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --font-sans: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
-  --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consolas, monospace;
 
-  /* Radii */
-  --radius-viewport: 16px;
-  --radius-hero: 18px;
-  --radius-card: 14px;
-  --radius-row: 10px;
-  --radius-sm: 8px;
+  /* Tight, technical radii */
+  --radius-micro: 3px;
+  --radius-badge: 4px;
+  --radius-sm: 6px;
+  --radius-row: 6px;
+  --radius-card: 8px;
+  --radius-hero: 10px;
+  --radius-viewport: 0px;
   --radius-pill: 9999px;
 
   /* Motion */
   --ease-standard: cubic-bezier(0.16, 1, 0.3, 1);
-  --dur-fast: 150ms;
-  --dur-med: 200ms;
+  --dur-fast: 130ms;
+  --dur-med: 180ms;
 
   /* Layout geometry */
-  --rail-width: 64px;
-  --titlebar-height: 38px;
-  --dock-height: 54px;
-  --shell-gutter: 8px;
+  --rail-width: 56px;
+  --titlebar-height: 36px;
+  --dock-height: 44px;
+  --shell-gutter: 0px;
 
-  /* Framed Dark Mode surfaces */
-  --shell-bg: #000000;
-  --viewport-bg: #0B0B0E;
-  --surface-panel: #0E0E12;
-  --settings-rail-bg: #08080B;
-  --card-bg: #141418;
-  --card-elevated: #18181D;
-  --icon-box-bg: #202026;
-  --pill-bg: #1A1A20;
-  --pill-active-bg: #25252D;
+  /* Carbon Monochrome Dark Mode surfaces */
+  --shell-bg: #08080a;
+  --chrome-bg: #0b0b0e;
+  --viewport-bg: #08080a;
+  --surface-panel: #0b0b0e;
+  --surface-inset: #0b0b0e;
+  --settings-rail-bg: #0b0b0e;
+  --card-bg: #0e0e11;
+  --card-elevated: #141418;
+  --icon-box-bg: #141418;
+  --pill-bg: #141418;
+  --pill-active-bg: #19191f;
 
   /* Hairlines & hovers */
   --border-hairline: rgba(255, 255, 255, 0.06);
-  --border-subtle: rgba(255, 255, 255, 0.10);
+  --border-subtle: rgba(255, 255, 255, 0.09);
   --border-strong: rgba(255, 255, 255, 0.16);
-  --hover-row: rgba(255, 255, 255, 0.035);
-  --hover-surface: rgba(255, 255, 255, 0.065);
+  --hover-row: #141418;
+  --hover-surface: #19191f;
 
   /* Text hierarchy */
-  --text-primary: #F4F4F5;
+  --text-primary: #f4f4f5;
   --text-primary-rgb: 244, 244, 245;
-  --text-secondary: #8E8E93;
-  --text-muted: #63636B;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
 
-  /* Cobalt interactive accent (dynamically synced by theme-engine.js) */
-  --accent-blue: #5B8CFF;
-  --accent-blue-rgb: 91, 140, 255;
-  --accent-on: #FFFFFF;
+  /* Restrained primary cobalt accent (synced by theme-engine.js) */
+  --accent-blue: #4f6ef7;
+  --accent-blue-rgb: 79, 110, 247;
+  --accent-on: #ffffff;
 
-  /* Tactical Valorant semantic accents */
-  --ally-teal: #2DD4BF;
+  /* Restrained semantic & Valorant tactical accents */
+  --ally-teal: #2dd4bf;
   --ally-teal-rgb: 45, 212, 191;
-  --enemy-coral: #F87171;
-  --enemy-coral-rgb: 248, 113, 113;
-  --win-green: #34D399;
-  --win-green-soft: rgba(52, 211, 153, 0.14);
-  --loss-red: #FF4655;
-  --loss-red-soft: rgba(255, 70, 85, 0.14);
-  --loss-on-soft: #FCA5A5;
-  --live-dot: #34D399;
+  --enemy-coral: #e5534b;
+  --enemy-coral-rgb: 229, 83, 75;
+  --win-green: #34c759;
+  --win-green-rgb: 52, 199, 89;
+  --win-green-soft: rgba(52, 199, 89, 0.11);
+  --warn-amber: #d99038;
+  --warn-amber-rgb: 217, 144, 56;
+  --warn-amber-soft: rgba(217, 144, 56, 0.12);
+  --loss-red: #e5534b;
+  --loss-red-soft: rgba(229, 83, 75, 0.12);
+  --loss-on-soft: #f59b96;
+  --live-dot: #34c759;
 
-  /* Crisp shadows (reserved only for floating modals/tooltips, not heavy card elevation) */
-  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.08);
-  --shadow-tooltip: 0 12px 30px rgba(0, 0, 0, 0.56);
+  /* Crisp shadows (floating tooltips & modals only) */
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --shadow-tooltip: 0 10px 28px rgba(0, 0, 0, 0.65);
 }
 
 html[data-theme="light"] {
-  --shell-bg: #E7E8ED;
-  --viewport-bg: #F6F7FA;
-  --surface-panel: #F0F1F6;
-  --settings-rail-bg: #EFF0F5;
-  --card-bg: #FFFFFF;
-  --card-elevated: #F3F4F8;
-  --icon-box-bg: #ECEEF4;
-  --pill-bg: #E9EBF1;
-  --pill-active-bg: #FFFFFF;
+  --shell-bg: #f6f6f8;
+  --chrome-bg: #f1f1f4;
+  --viewport-bg: #f6f6f8;
+  --surface-panel: #f1f1f4;
+  --surface-inset: #f1f1f4;
+  --settings-rail-bg: #f1f1f4;
+  --card-bg: #ffffff;
+  --card-elevated: #ececf0;
+  --icon-box-bg: #ececf0;
+  --pill-bg: #ececf0;
+  --pill-active-bg: #ffffff;
 
-  --border-hairline: rgba(15, 18, 28, 0.08);
-  --border-subtle: rgba(15, 18, 28, 0.13);
-  --border-strong: rgba(15, 18, 28, 0.20);
-  --hover-row: rgba(15, 18, 28, 0.032);
-  --hover-surface: rgba(15, 18, 28, 0.06);
+  --border-hairline: rgba(9, 9, 11, 0.07);
+  --border-subtle: rgba(9, 9, 11, 0.11);
+  --border-strong: rgba(9, 9, 11, 0.19);
+  --hover-row: rgba(9, 9, 11, 0.03);
+  --hover-surface: #e6e6ec;
 
-  --text-primary: #111217;
-  --text-primary-rgb: 17, 18, 23;
-  --text-secondary: #5C5E6B;
-  --text-muted: #7C7F8E;
+  --text-primary: #111114;
+  --text-primary-rgb: 17, 17, 20;
+  --text-secondary: #52525b;
+  --text-muted: #71717a;
 
-  --accent-blue: #3B6EF5;
-  --accent-blue-rgb: 59, 110, 245;
-  --accent-on: #FFFFFF;
+  --accent-blue: #3b5bf0;
+  --accent-blue-rgb: 59, 91, 240;
+  --accent-on: #ffffff;
 
-  --ally-teal: #0F9D8F;
+  --ally-teal: #0f9d8f;
   --ally-teal-rgb: 15, 157, 143;
-  --enemy-coral: #DC3E4F;
-  --enemy-coral-rgb: 220, 62, 79;
-  --win-green: #0E8F5B;
-  --win-green-soft: rgba(14, 143, 91, 0.12);
-  --loss-red: #D13447;
-  --loss-red-soft: rgba(209, 52, 71, 0.12);
-  --loss-on-soft: #8E1A2A;
-  --live-dot: #10B981;
+  --enemy-coral: #d03830;
+  --enemy-coral-rgb: 208, 56, 48;
+  --win-green: #1e9e45;
+  --win-green-rgb: 30, 158, 69;
+  --win-green-soft: rgba(30, 158, 69, 0.10);
+  --warn-amber: #b8731e;
+  --warn-amber-rgb: 184, 115, 30;
+  --warn-amber-soft: rgba(184, 115, 30, 0.11);
+  --loss-red: #d03830;
+  --loss-red-soft: rgba(208, 56, 48, 0.10);
+  --loss-on-soft: #96221c;
+  --live-dot: #1e9e45;
 
-  --shadow-modal: 0 24px 60px rgba(15, 18, 28, 0.22), 0 0 0 1px rgba(15, 18, 28, 0.08);
-  --shadow-tooltip: 0 12px 28px rgba(15, 18, 28, 0.16);
+  --shadow-modal: 0 20px 54px rgba(9, 9, 11, 0.18), 0 0 0 1px rgba(9, 9, 11, 0.10);
+  --shadow-tooltip: 0 10px 24px rgba(9, 9, 11, 0.14);
 }

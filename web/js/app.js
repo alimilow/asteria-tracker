@@ -10,13 +10,58 @@
     '<path d="M 256 71.4 L 290.1 134.4 L 157.2 379.8 L 77.7 400.7 Z"/>' +
     '<path d="M 305.2 162.3 L 434.3 400.7 L 354.8 379.8 L 271.1 225.3 Z"/>' +
     "</g>" +
-    '<path class="logo-star" fill="#5A89FE" d="M 256 319.1 L 277.7 358.1 L 316.7 379.8 L 277.7 401.5 L 256 440.5 L 234.3 401.5 L 195.3 379.8 L 234.3 358.1 Z"/>';
+    '<path class="logo-star" fill="#4F6EF7" d="M 256 319.1 L 277.7 358.1 L 316.7 379.8 L 277.7 401.5 L 256 440.5 L 234.3 401.5 L 195.3 379.8 L 234.3 358.1 Z"/>';
 
   const FALLBACK_ICON_DATA =
     "data:image/svg+xml;utf8," +
     encodeURIComponent(
       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="56 56 400 400">${ASTERIA_LOGO_PATHS_SVG}</svg>`
     );
+
+  const MONOGRAM_CACHE = new Map();
+
+  function makeMonogramIconData(label) {
+    const raw = String(label || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+    const text = raw.slice(0, 2) || "?";
+    if (MONOGRAM_CACHE.has(text)) return MONOGRAM_CACHE.get(text);
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">' +
+      '<rect x="0.5" y="0.5" width="39" height="39" rx="6" fill="#141418" stroke="#26262e" stroke-width="1"/>' +
+      `<text x="20" y="25" text-anchor="middle" font-family="Inter,Segoe UI,sans-serif" font-size="14" font-weight="600" fill="#a1a1aa">${text}</text>` +
+      "</svg>";
+    const uri = "data:image/svg+xml;utf8," + encodeURIComponent(svg);
+    MONOGRAM_CACHE.set(text, uri);
+    return uri;
+  }
+
+  function mediaImgUrl(rawUrl) {
+    const clean = String(rawUrl || "").trim();
+    if (!clean) return "";
+    if (clean.startsWith("https://media.valorant-api.com/")) {
+      return `/api/media?url=${encodeURIComponent(clean)}`;
+    }
+    return clean;
+  }
+
+  window.__asteriaImgErr = (img, useBrandFallback) => {
+    if (!img) return;
+    const orig = img.getAttribute("data-orig-src") || "";
+    const label = img.getAttribute("data-fallback-label") || img.getAttribute("alt") || "";
+    const tried = img.getAttribute("data-retry-done") === "1";
+    img.onerror = null;
+    img.src = useBrandFallback ? FALLBACK_ICON_DATA : makeMonogramIconData(label);
+    if (orig && !tried) {
+      img.setAttribute("data-retry-done", "1");
+      setTimeout(() => {
+        if (!img.isConnected) return;
+        const probe = new Image();
+        probe.onload = () => {
+          if (img.isConnected) img.src = orig;
+        };
+        probe.src = orig;
+      }, 4500);
+    }
+  };
 
   function asteriaBrandMarkHtml(extraClass = "") {
     const cls = extraClass ? `asteria-brand-mark ${extraClass}` : "asteria-brand-mark";
@@ -118,6 +163,7 @@
     hotkeyRecording: false,
     hotkeyRecorderCleanup: null,
     pollTimer: null,
+    fastPollTimer: null,
     discordStatusTimer: null,
     overlayStatusTimer: null,
     updatePollTimer: null,
@@ -508,13 +554,19 @@
     });
   }
 
-  async function apiGet(url) {
-    const res = await fetch(url, { cache: "no-store" });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
+  async function apiGet(url, timeoutMs = 25000) {
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = ctrl && timeoutMs > 0 ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const res = await fetch(url, { cache: "no-store", signal: ctrl ? ctrl.signal : undefined });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      return data;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    return data;
   }
 
   async function apiPost(url, body) {
@@ -842,7 +894,7 @@
     const s = STATE.settings || {};
     const scheme = s.color_scheme === "accent" ? "accent" : "monochrome";
     const mode = s.theme_mode === "light" ? "light" : "dark";
-    const seed = s.seed_color || "#5B8CFF";
+    const seed = s.seed_color || "#4F6EF7";
     window.AsteriaTheme.applyAsteriaTheme(scheme, seed, mode);
     applyStaticLocalization();
 
@@ -920,11 +972,12 @@
       const p = STATE.profileData.player;
       const r = STATE.profileData.rank;
       const rName = window.AsteriaI18n.localizeRankName(r.current_tier?.name, curLang);
-      const iconUrl = r.current_tier.small_icon || r.current_tier.large_icon || FALLBACK_ICON_DATA;
+      const iconUrl = mediaImgUrl(r.current_tier.small_icon || r.current_tier.large_icon) || FALLBACK_ICON_DATA;
       pName.textContent = p.riot_id || p.name;
       pRank.textContent = `${rName} · ${r.rr} RR`;
+      pIcon.setAttribute("data-orig-src", iconUrl);
       pIcon.src = iconUrl;
-      pIcon.onerror = () => { pIcon.src = FALLBACK_ICON_DATA; };
+      pIcon.onerror = () => window.__asteriaImgErr(pIcon, true);
     }
 
     updateDockOverlayPill();
@@ -1727,8 +1780,28 @@
 
   // ==================== RENDER: LIVE VIEW ====================
   function renderLiveHeaderBar(data) {
+    const curLang = lang();
+    const I18n = window.AsteriaI18n;
     const showScen = Boolean(data && data.source === "demo");
     const curScen = data?.demo_scenario || STATE.settings?.demo_scenario || "ingame";
+    const isLiveRiot = Boolean(data && data.source === "riot_local" && data.state && data.state !== "OFFLINE");
+    const liveBadgeText = isLiveRiot
+      ? curLang === "en" ? "Live" : "En vivo"
+      : data?.source === "demo"
+        ? t("status_preview_badge")
+        : "";
+    const metaParts = [];
+    if (data?.map?.name && data.state !== "MENUS" && data.state !== "OFFLINE") {
+      metaParts.push(data.map.name);
+    }
+    if (data?.queue_label || data?.queue_id) {
+      const qLabel = I18n.localizeMode(data.queue_id || data.mode_meta?.mode_id, curLang, data.queue_label, Boolean(data.is_custom));
+      if (qLabel && data.state !== "OFFLINE") metaParts.push(qLabel);
+    }
+    if (data?.server_label && data.state !== "OFFLINE") {
+      metaParts.push(data.server_label);
+    }
+
     const scenBarHtml = showScen
       ? `
         <div id="demo-scenario-bar" class="segmented-bar" role="group" aria-label="Preview scenarios">
@@ -1742,7 +1815,11 @@
 
     return `
       <div class="view-header-row">
-        <h1 class="view-bicolor-title">${escHtml(t("hero_live_prefix"))} <span class="accent-word">${escHtml(t("hero_live_accent"))}</span></h1>
+        <div class="view-title-group">
+          <h1 class="view-bicolor-title">${escHtml(t("hero_live_prefix"))} <span class="accent-word">${escHtml(t("hero_live_accent"))}</span></h1>
+          ${liveBadgeText ? `<span class="view-live-badge ${isLiveRiot ? "is-live" : ""}"><span class="view-live-dot" aria-hidden="true"></span>${escHtml(liveBadgeText)}</span>` : ""}
+          ${metaParts.length ? `<span class="view-inline-meta">${escHtml(metaParts.join(" · "))}</span>` : ""}
+        </div>
         ${scenBarHtml}
       </div>
     `;
@@ -1838,10 +1915,11 @@
     const rowsHtml = players
       .map((p, idx) => {
         const isLobbyRow = Boolean(p.in_lobby);
-        const agentIcon = p.agent?.icon || FALLBACK_ICON_DATA;
-        const currIcon = p.current_tier?.small_icon || p.current_tier?.large_icon || FALLBACK_ICON_DATA;
-        const peakIcon = p.peak_tier?.small_icon || p.peak_tier?.large_icon || FALLBACK_ICON_DATA;
-        const avatarImg = isLobbyRow ? p.player_card || currIcon || FALLBACK_ICON_DATA : agentIcon;
+        const agentFallbackLabel = isLobbyRow ? p.name : p.agent?.name || "";
+        const agentIcon = mediaImgUrl(p.agent?.icon) || makeMonogramIconData(agentFallbackLabel);
+        const currIcon = mediaImgUrl(p.current_tier?.small_icon || p.current_tier?.large_icon) || FALLBACK_ICON_DATA;
+        const peakIcon = mediaImgUrl(p.peak_tier?.small_icon || p.peak_tier?.large_icon) || FALLBACK_ICON_DATA;
+        const avatarImg = isLobbyRow ? mediaImgUrl(p.player_card) || currIcon || FALLBACK_ICON_DATA : agentIcon;
         const currRankName = I18n.localizeRankName(p.current_tier?.name, curLang);
         const peakRankName = I18n.localizeRankName(p.peak_tier?.name, curLang);
         const isMaskedHidden = Boolean(p.incognito && !p.is_self && !p.incognito_revealed);
@@ -1862,7 +1940,7 @@
           ? `party-bar-${p.is_own_party ? 0 : Math.max(1, Math.min(4, Number(p.party_color_idx || 1)))}`
           : "";
         const perfTop = p.kd != null ? `${Number(p.kd).toFixed(2)} K/D` : t("wr_short", { wr: p.act_winrate });
-        const perfSub = p.hs_pct != null ? `${p.hs_pct}% HS` : t("matches_count", { n: p.act_games });
+        const perfSub = p.hs_pct != null ? `${p.hs_pct}% HS` : t(Number(p.act_games) === 1 ? "matches_count_one" : "matches_count", { n: p.act_games });
         const roleSub = isLobbyRow
           ? (Number(p.party_size || 1) > 1 ? t("lobby_role_party", { n: p.party_size }) : t("lobby_role_solo"))
           : `${p.agent?.name || ""}`;
@@ -1875,7 +1953,7 @@
           <div class="roster-row ${p.is_self ? "is-self" : ""} ${partyBarClass}" data-team="${escHtml(teamKind)}" data-idx="${idx}" tabindex="0" role="button">
             <div class="player-cell">
               <div class="agent-avatar-wrap">
-                <img src="${escHtml(avatarImg)}" alt="${escHtml(isLobbyRow ? p.name : p.agent?.name || "")}" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+                <img src="${escHtml(avatarImg)}" data-orig-src="${escHtml(avatarImg)}" data-fallback-label="${escHtml(agentFallbackLabel)}" alt="${escHtml(agentFallbackLabel)}" onerror="window.__asteriaImgErr(this, false)" />
               </div>
               <div class="player-name-block">
                 <div class="player-name-line">
@@ -1892,7 +1970,7 @@
             </div>
 
             <div class="rank-cell">
-              <img src="${escHtml(currIcon)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+              <img src="${escHtml(currIcon)}" data-orig-src="${escHtml(currIcon)}" alt="" onerror="window.__asteriaImgErr(this, true)" />
               <div class="rank-text-wrap">
                 <span class="rank-name">${escHtml(currRankLabel)}</span>
                 <span class="rank-rr">${escHtml(currRrLabel)}</span>
@@ -1900,7 +1978,7 @@
             </div>
 
             <div class="rank-cell peak">
-              <img src="${escHtml(peakIcon)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+              <img src="${escHtml(peakIcon)}" data-orig-src="${escHtml(peakIcon)}" alt="" onerror="window.__asteriaImgErr(this, true)" />
               <div class="rank-text-wrap">
                 <span class="rank-name">${escHtml(peakRankName)}</span>
                 <span class="sub-muted">${escHtml(t("col_peak"))}</span>
@@ -1935,7 +2013,7 @@
           </div>
           <div class="team-header-right">
             <span class="avg-rank-pill" title="${escHtml(t("avg_rank_title"))}">
-              <img src="${escHtml(avgTier?.small_icon || avgTier?.large_icon || FALLBACK_ICON_DATA)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+              <img src="${escHtml(mediaImgUrl(avgTier?.small_icon || avgTier?.large_icon) || FALLBACK_ICON_DATA)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
               <span>${escHtml(t("avg_team", { rank: avgRankName }))}</span>
             </span>
             ${teamScore !== null ? `<span class="team-score-badge ${escHtml(headerKind)}">${escHtml(teamScore)}</span>` : ""}
@@ -2019,7 +2097,7 @@
             </div>
             <div class="lobby-hero-right">
               <span class="avg-rank-pill" title="${escHtml(t("avg_rank_title"))}">
-                <img src="${escHtml(lobbyAvg?.small_icon || lobbyAvg?.large_icon || FALLBACK_ICON_DATA)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+                <img src="${escHtml(mediaImgUrl(lobbyAvg?.small_icon || lobbyAvg?.large_icon) || FALLBACK_ICON_DATA)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
                 <span>${escHtml(t("avg_lobby", { rank: avgLobbyName }))}</span>
               </span>
             </div>
@@ -2109,7 +2187,7 @@
         <div class="ffa-summary-cluster">
           <span class="ffa-count-badge">${escHtml(t("players_count", { count: lobbyList.length }))}</span>
           <span class="hero-pill">
-            <img src="${escHtml(lobbyAvg?.small_icon || lobbyAvg?.large_icon || FALLBACK_ICON_DATA)}" alt="" style="width:17px; height:17px; object-fit:contain;" onerror="this.style.display='none'" />
+            <img src="${escHtml(mediaImgUrl(lobbyAvg?.small_icon || lobbyAvg?.large_icon) || FALLBACK_ICON_DATA)}" alt="" style="width:17px; height:17px; object-fit:contain;" onerror="this.style.display='none'" />
             <span>${escHtml(t("avg_lobby", { rank: avgLobbyName }))}</span>
           </span>
         </div>
@@ -2253,7 +2331,7 @@
 
   function renderRrTrendPanel(points, idPrefix = "main") {
     if (!points || points.length === 0) {
-      return `<p class="sub-muted" style="margin:0;">${escHtml(t("rr_trend_empty"))}</p>`;
+      return `<p class="table-empty-cell">${escHtml(t("rr_trend_empty"))}</p>`;
     }
 
     const geom = computeRrChartGeometry(points);
@@ -2334,37 +2412,39 @@
       .join("");
 
     return `
-      <div class="rr-chart-wrap">
-        <svg class="sparkline-svg" viewBox="0 0 ${w} ${h}">
-          <defs>
-            <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="var(--accent-blue)" stop-opacity="0.28" />
-              <stop offset="100%" stop-color="var(--accent-blue)" stop-opacity="0.0" />
-            </linearGradient>
-          </defs>
-          <text class="rr-axis-label" x="2" y="${(yTop + 4).toFixed(1)}">${escHtml(maxV)}</text>
-          <text class="rr-axis-label" x="2" y="${(yMid + 4).toFixed(1)}">${escHtml(midV)}</text>
-          <text class="rr-axis-label" x="2" y="${(yBottom + 4).toFixed(1)}">${escHtml(minV)}</text>
-          <line x1="${padLeft}" y1="${yTop.toFixed(1)}" x2="${w - padRight}" y2="${yTop.toFixed(1)}" stroke="var(--border-subtle)" stroke-opacity="0.6" stroke-dasharray="3 4" />
-          <line x1="${padLeft}" y1="${yMid.toFixed(1)}" x2="${w - padRight}" y2="${yMid.toFixed(1)}" stroke="var(--border-subtle)" stroke-opacity="0.6" stroke-dasharray="3 4" />
-          <line x1="${padLeft}" y1="${yBottom.toFixed(1)}" x2="${w - padRight}" y2="${yBottom.toFixed(1)}" stroke="var(--border-subtle)" stroke-dasharray="4 4" />
-          ${areaPath ? `<path d="${areaPath}" fill="url(#${gradId})" />` : ""}
-          ${coords.length >= 2 ? `<path d="${linePath}" fill="none" stroke="var(--accent-blue)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />` : ""}
-          <line class="rr-hover-guide" x1="0" y1="${geom.padTop}" x2="0" y2="${yBottom.toFixed(1)}" />
-          ${coords
-            .map(({ x, y, p, i }) => {
-              const col = Number(p.delta || 0) >= 0 ? "var(--win-green)" : "var(--enemy-coral)";
-              return `
-                <g>
-                  <circle class="rr-dot-halo" data-rr-idx="${i}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="10" fill="${col}" />
-                  <circle class="rr-dot" data-rr-idx="${i}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.6" fill="${col}" stroke="var(--card-bg)" stroke-width="2" />
-                </g>
-              `;
-            })
-            .join("")}
-          ${hitColsHtml}
-        </svg>
-        <div class="rr-tooltip" aria-hidden="true"></div>
+      <div class="analytics-card-body">
+        <div class="rr-chart-wrap">
+          <svg class="sparkline-svg" viewBox="0 0 ${w} ${h}">
+            <defs>
+              <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="var(--accent-blue)" stop-opacity="0.20" />
+                <stop offset="100%" stop-color="var(--accent-blue)" stop-opacity="0.0" />
+              </linearGradient>
+            </defs>
+            <text class="rr-axis-label" x="2" y="${(yTop + 4).toFixed(1)}">${escHtml(maxV)}</text>
+            <text class="rr-axis-label" x="2" y="${(yMid + 4).toFixed(1)}">${escHtml(midV)}</text>
+            <text class="rr-axis-label" x="2" y="${(yBottom + 4).toFixed(1)}">${escHtml(minV)}</text>
+            <line x1="${padLeft}" y1="${yTop.toFixed(1)}" x2="${w - padRight}" y2="${yTop.toFixed(1)}" stroke="var(--border-hairline)" stroke-dasharray="2 3" />
+            <line x1="${padLeft}" y1="${yMid.toFixed(1)}" x2="${w - padRight}" y2="${yMid.toFixed(1)}" stroke="var(--border-hairline)" stroke-dasharray="2 3" />
+            <line x1="${padLeft}" y1="${yBottom.toFixed(1)}" x2="${w - padRight}" y2="${yBottom.toFixed(1)}" stroke="var(--border-subtle)" stroke-dasharray="2 3" />
+            ${areaPath ? `<path d="${areaPath}" fill="url(#${gradId})" />` : ""}
+            ${coords.length >= 2 ? `<path d="${linePath}" fill="none" stroke="var(--accent-blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />` : ""}
+            <line class="rr-hover-guide" x1="0" y1="${geom.padTop}" x2="0" y2="${yBottom.toFixed(1)}" />
+            ${coords
+              .map(({ x, y, p, i }) => {
+                const col = Number(p.delta || 0) >= 0 ? "var(--win-green)" : "var(--enemy-coral)";
+                return `
+                  <g>
+                    <circle class="rr-dot-halo" data-rr-idx="${i}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="8.5" fill="${col}" />
+                    <circle class="rr-dot" data-rr-idx="${i}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.8" fill="${col}" stroke="var(--card-bg)" stroke-width="1.8" />
+                  </g>
+                `;
+              })
+              .join("")}
+            ${hitColsHtml}
+          </svg>
+          <div class="rr-tooltip" aria-hidden="true"></div>
+        </div>
       </div>
 
       <div class="rr-summary-grid">
@@ -2417,7 +2497,7 @@
     function clearHighlight() {
       guide?.classList.remove("visible");
       tooltip.classList.remove("visible");
-      card.querySelectorAll(".rr-dot").forEach((d) => d.setAttribute("r", "4.6"));
+      card.querySelectorAll(".rr-dot").forEach((d) => d.setAttribute("r", "3.8"));
       card.querySelectorAll(".rr-dot-halo.visible").forEach((d) => d.classList.remove("visible"));
       card.querySelectorAll(".rr-mini-pill.active").forEach((b) => b.classList.remove("active"));
     }
@@ -2427,7 +2507,7 @@
       if (!pt) return;
 
       card.querySelectorAll(".rr-dot").forEach((d) => {
-        d.setAttribute("r", Number(d.dataset.rrIdx) === idx ? "6.8" : "4.6");
+        d.setAttribute("r", Number(d.dataset.rrIdx) === idx ? "5.5" : "3.8");
       });
       card.querySelectorAll(".rr-dot-halo").forEach((d) => {
         d.classList.toggle("visible", Number(d.dataset.rrIdx) === idx);
@@ -2509,6 +2589,62 @@
     card.querySelector(".rr-recent-strip")?.addEventListener("mouseleave", clearHighlight);
   }
 
+  function kpiLabelIconSvg(kind) {
+    const map = {
+      winrate: '<path d="M12 3a9 9 0 1 0 9 9"></path><path d="M12 12 19 5"></path>',
+      kd: '<circle cx="12" cy="12" r="8"></circle><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line>',
+      acs: '<line x1="6" y1="20" x2="6" y2="14"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="18" y1="20" x2="18" y2="10"></line>',
+      hs: '<circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="4"></circle><circle cx="12" cy="12" r="1" fill="currentColor"></circle>',
+    };
+    return `<svg class="kpi-label-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${map[kind] || ""}</svg>`;
+  }
+
+  function renderSegmentedRrMeterHtml(rrVal, isTopTier) {
+    const total = 20;
+    const pct = isTopTier ? 100 : Math.min(100, Math.max(0, Number(rrVal || 0)));
+    const filled = pct > 0 ? Math.max(1, Math.round((pct / 100) * total)) : 0;
+    const fillCls = isTopTier ? "is-pos" : "is-accent";
+    let cells = "";
+    for (let i = 0; i < total; i++) {
+      cells += `<span class="seg-meter-cell ${i < filled ? fillCls : ""}"></span>`;
+    }
+    return `<div class="seg-meter" style="--seg-count:${total};" role="progressbar" aria-valuenow="${Math.round(pct)}" aria-valuemin="0" aria-valuemax="100">${cells}</div>`;
+  }
+
+  function renderSegmentedHitMeterHtml(headPct, bodyPct, legPct) {
+    const total = 24;
+    const h = Math.max(0, Number(headPct || 0));
+    const b = Math.max(0, Number(bodyPct || 0));
+    const l = Math.max(0, Number(legPct || 0));
+    const sum = h + b + l;
+    let hCount = 0;
+    let bCount = 0;
+    let lCount = 0;
+    if (sum > 0) {
+      hCount = h > 0 ? Math.max(1, Math.round((h / sum) * total)) : 0;
+      lCount = l > 0 ? Math.max(1, Math.round((l / sum) * total)) : 0;
+      bCount = Math.max(0, total - hCount - lCount);
+      while (hCount + bCount + lCount > total) {
+        if (bCount > 0) bCount--;
+        else if (lCount > 1) lCount--;
+        else hCount--;
+      }
+    }
+    let cells = "";
+    for (let i = 0; i < total; i++) {
+      const cls =
+        i < hCount
+          ? "is-accent"
+          : i < hCount + bCount
+            ? "is-body"
+            : i < hCount + bCount + lCount
+              ? "is-leg"
+              : "";
+      cells += `<span class="seg-meter-cell ${cls}"></span>`;
+    }
+    return `<div class="seg-meter" style="--seg-count:${total};" aria-hidden="true">${cells}</div>`;
+  }
+
   function renderProfileMarkup(profile, idPrefix = "main") {
     const curLang = lang();
     const I18n = window.AsteriaI18n;
@@ -2586,7 +2722,7 @@
         ? r.act_games > 0
           ? `${r.act_wins}${winChar} - ${r.act_losses}${lossChar}`
           : t("recent_matches_sub")
-        : t("matches_count", { n: kpis.matches_analyzed || 0 });
+        : t(Number(kpis.matches_analyzed || 0) === 1 ? "matches_count_one" : "matches_count", { n: kpis.matches_analyzed || 0 });
 
     const emptyMatchesMsg =
       (kpis.total_matches_unfiltered_by_act || 0) > 0 && filters.act !== "all"
@@ -2597,15 +2733,17 @@
       .map(
         (a) => `
           <div class="agent-stat-tile">
-            <img src="${escHtml(a.icon || FALLBACK_ICON_DATA)}" alt="${escHtml(a.name)}" onerror="this.src='${FALLBACK_ICON_DATA}'" />
-            <div style="flex:1; min-width:0;">
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-                <strong style="font-size:13.5px;">${escHtml(a.name)}</strong>
-                <span class="mono-strong" style="color:${a.winrate >= 50 ? "var(--win-green)" : "var(--enemy-coral)"}">${escHtml(t("wr_short", { wr: a.winrate }))}</span>
+            <div class="agent-cell-main">
+              <img src="${escHtml(mediaImgUrl(a.icon) || makeMonogramIconData(a.name))}" data-orig-src="${escHtml(mediaImgUrl(a.icon))}" data-fallback-label="${escHtml(a.name)}" alt="${escHtml(a.name)}" onerror="window.__asteriaImgErr(this, false)" />
+              <div class="agent-cell-copy">
+                <span class="agent-cell-name">${escHtml(a.name)}</span>
+                <span class="agent-cell-sub">${escHtml(I18n.localizeRole(a.role, curLang))} · ${escHtml(t(Number(a.matches) === 1 ? "matches_count_one" : "matches_count", { n: a.matches }))}</span>
               </div>
-              <div class="sub-muted">${escHtml(I18n.localizeRole(a.role, curLang))} · ${escHtml(t("matches_count", { n: a.matches }))}</div>
-              <div class="sub-muted tabular-nums" style="margin-top:2px;">${Number(a.kd).toFixed(2)} K/D · ${escHtml(a.acs)} ACS · ${escHtml(a.hs_pct)}% HS</div>
             </div>
+            <span class="agent-metric-cell ${Number(a.winrate) >= 50 ? "is-pos" : "is-neg"}">${escHtml(a.winrate)}%</span>
+            <span class="agent-metric-cell is-primary">${Number(a.kd).toFixed(2)}</span>
+            <span class="agent-metric-cell">${escHtml(a.acs)}</span>
+            <span class="agent-metric-cell">${escHtml(a.hs_pct)}%</span>
           </div>
         `
       )
@@ -2617,12 +2755,12 @@
           <div class="map-stat-card">
             ${m.splash ? `<img src="${escHtml(m.splash)}" alt="${escHtml(m.name)}" onerror="this.style.display='none'" />` : ""}
             <div class="map-stat-overlay">
-              <div style="display:flex; justify-content:space-between; align-items:center;">
-                <strong style="font-family:var(--font-display); font-size:15.5px;">${escHtml(m.name)}</strong>
-                <span class="asteria-chip" style="height:22px; padding:0 8px; font-size:11px; background:rgba(11,11,15,0.72); border:1px solid rgba(255,255,255,0.12); color:#fff;">${escHtml(t("wr_short", { wr: m.winrate }))}</span>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                <strong style="font-size:13.5px; font-weight:600; letter-spacing:-0.01em;">${escHtml(m.name)}</strong>
+                <span class="asteria-chip" style="height:20px; padding:0 6px; font-size:10.5px; background:rgba(8,8,10,0.78); border:1px solid rgba(255,255,255,0.12); color:#f4f4f5;">${escHtml(t("wr_short", { wr: m.winrate }))}</span>
               </div>
-              <div class="tabular-nums" style="font-size:12px; color:rgba(255,255,255,0.82);">
-                ${escHtml(m.wins)}${winChar} - ${escHtml(Math.max(0, m.matches - m.wins))}${lossChar} · ${Number(m.kd).toFixed(2)} K/D
+              <div class="tabular-nums" style="font-family:var(--font-mono); font-size:11px; color:rgba(244,244,245,0.76);">
+                ${escHtml(m.wins)}${winChar}-${escHtml(Math.max(0, m.matches - m.wins))}${lossChar} · ${Number(m.kd).toFixed(2)} K/D
               </div>
             </div>
           </div>
@@ -2645,12 +2783,12 @@
           <div class="match-row-card ${cls}">
             <div class="match-row-main" data-match-idx="${idx}" tabindex="0" role="button">
               <div class="player-cell">
-                <div class="agent-avatar-wrap" style="width:38px; height:38px;">
-                  <img src="${escHtml(m.agent?.icon || FALLBACK_ICON_DATA)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+                <div class="agent-avatar-wrap" style="width:32px; height:32px;">
+                  <img src="${escHtml(mediaImgUrl(m.agent?.icon) || makeMonogramIconData(m.agent?.name))}" data-orig-src="${escHtml(mediaImgUrl(m.agent?.icon))}" data-fallback-label="${escHtml(m.agent?.name || "")}" alt="" onerror="window.__asteriaImgErr(this, false)" />
                 </div>
                 <div style="min-width:0;">
-                  <div style="display:flex; align-items:center; gap:7px;">
-                    <strong style="font-size:14px;">${escHtml(m.map?.name || "Map")}</strong>
+                  <div style="display:flex; align-items:center; gap:6px;">
+                    <strong style="font-size:13px; font-weight:500;">${escHtml(m.map?.name || "Map")}</strong>
                     ${m.placement ? `<span class="mvp-chip">${escHtml(m.placement)}</span>` : ""}
                   </div>
                   <div class="sub-muted" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escHtml(subMeta)}</div>
@@ -2659,7 +2797,7 @@
 
               <div>
                 <div class="mono-strong" style="color:${m.result === "W" ? "var(--win-green)" : m.result === "L" ? "var(--enemy-coral)" : "inherit"}">${escHtml(resTxt)}</div>
-                <div class="mono-strong">${escHtml(m.score_ally)} - ${escHtml(m.score_enemy)}</div>
+                <div class="sub-muted">${escHtml(m.score_ally)} - ${escHtml(m.score_enemy)}</div>
               </div>
 
               <div>
@@ -2673,8 +2811,8 @@
               </div>
 
               <div>
-                <div class="mono-strong">${escHtml(m.hs_pct)}% HS</div>
-                <div class="sub-muted">${escHtml(t("precision_label"))}</div>
+                <div class="mono-strong">${escHtml(m.hs_pct)}%</div>
+                <div class="sub-muted">HS</div>
               </div>
 
               <div style="display:flex; justify-content:flex-end;">${rrBadge}</div>
@@ -2684,11 +2822,21 @@
       })
       .join("");
 
+    const wrNum = Number(kpis.winrate || 0);
+    const wrToneCls = (kpis.matches_analyzed || 0) > 0 || r.act_games > 0
+      ? (wrNum >= 50 ? "is-pos" : "is-neg")
+      : "";
+    const agentColLabel = curLang === "en" ? "Agent" : "Agente";
+    const matchColMap = curLang === "en" ? "Match" : "Partida";
+    const matchColRes = curLang === "en" ? "Result" : "Resultado";
+
     return `
-      <section class="asteria-card profile-filter-bar" aria-label="Profile filters">
+      <section class="profile-filter-bar" aria-label="Profile filters">
         <div class="filter-group">
           <span class="filter-label">${escHtml(t("filter_mode"))}</span>
-          ${modeChipsHtml}
+          <div class="mode-segmented-group" role="group" aria-label="${escHtml(t("filter_mode"))}">
+            ${modeChipsHtml}
+          </div>
         </div>
         <div class="filter-group">
           <span class="filter-label">${escHtml(t("filter_act"))}</span>
@@ -2700,21 +2848,26 @@
       <section class="bento-top">
         <div class="asteria-card profile-hero-card">
           <div class="profile-identity-row">
-            <div>
+            <div style="min-width:0;">
               <h2 class="profile-name-main">${escHtml(p.name)} <span class="profile-tag-inline">#${escHtml(p.tag)}</span></h2>
-              <div class="sub-muted" style="margin-top:3px;">${escHtml(lastDeltaLabel || t("act_current_sub", { w: r.act_wins, l: r.act_losses }))}</div>
+              <div class="sub-muted" style="margin-top:2px;">${escHtml(lastDeltaLabel || t("act_current_sub", { w: r.act_wins, l: r.act_losses }))}</div>
             </div>
             <span class="asteria-chip chip-tonal">${escHtml(p.region || "LATAM")} · ${escHtml(t("level_label", { lvl: p.level || "—" }))}</span>
           </div>
 
           <div class="rank-showcase">
-            <img class="rank-showcase-icon" src="${escHtml(r.current_tier?.large_icon || FALLBACK_ICON_DATA)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+            <img class="rank-showcase-icon" src="${escHtml(mediaImgUrl(r.current_tier?.large_icon) || FALLBACK_ICON_DATA)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
             <div class="rank-showcase-info">
-              <div class="sub-muted" style="text-transform:uppercase; letter-spacing:0.06em; font-weight:700; font-size:10.5px;">${escHtml(t("current_rank_label"))}</div>
-              <div class="rank-showcase-title">${escHtml(currRankName)}</div>
-              <div class="rr-bar-track"><div class="rr-bar-fill" style="width:${rrFillPct}%"></div></div>
-              <div style="display:flex; justify-content:space-between; font-size:12px;">
-                <span class="mono-strong">${escHtml(r.rr)} RR</span>
+              <div class="rank-showcase-head">
+                <div>
+                  <div class="sub-muted" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:500; font-size:10px;">${escHtml(t("current_rank_label"))}</div>
+                  <div class="rank-showcase-title">${escHtml(currRankName)}</div>
+                </div>
+                <span class="rank-rr-readout">${escHtml(r.rr)} RR</span>
+              </div>
+              ${renderSegmentedRrMeterHtml(r.rr, r.current_tier?.tier === 27)}
+              <div style="display:flex; justify-content:space-between; font-size:11px;">
+                <span class="sub-muted">0 RR</span>
                 <span class="sub-muted">${escHtml(r.current_tier?.tier === 27 ? t("top_leaderboard") : t("goal_100_rr"))}</span>
               </div>
             </div>
@@ -2722,10 +2875,10 @@
 
           <div class="peak-act-row">
             <div class="mini-stat-box">
-              <img src="${escHtml(r.peak_tier?.small_icon || r.peak_tier?.large_icon || FALLBACK_ICON_DATA)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+              <img src="${escHtml(mediaImgUrl(r.peak_tier?.small_icon || r.peak_tier?.large_icon) || FALLBACK_ICON_DATA)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
               <div style="min-width:0;">
                 <div class="sub-muted">${escHtml(t("peak_rank"))}</div>
-                <div style="font-weight:700; font-size:13.5px;">${escHtml(peakRankName)}</div>
+                <div style="font-weight:600; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escHtml(peakRankName)}</div>
                 ${peakSeason ? `<div class="sub-muted">${escHtml(peakSeason)}</div>` : ""}
               </div>
             </div>
@@ -2733,7 +2886,7 @@
               ${selectedActIcon ? `<img src="${escHtml(selectedActIcon)}" alt="" onerror="this.style.display='none'" />` : ""}
               <div style="min-width:0;">
                 <div class="sub-muted">${escHtml(t("record_label", { act: actLabel }))}</div>
-                <div class="mono-strong" style="font-size:14.5px;">${escHtml(r.act_wins)}${winChar} - ${escHtml(r.act_losses)}${lossChar}</div>
+                <div class="mono-strong" style="font-size:13.5px;">${escHtml(r.act_wins)}${winChar} - ${escHtml(r.act_losses)}${lossChar}</div>
                 <div class="sub-muted">${escHtml(t("record_sub", { wr: r.act_winrate, games: r.act_games }))}</div>
               </div>
             </div>
@@ -2748,41 +2901,37 @@
 
           <div class="kpi-grid">
             <div class="kpi-tile">
-              <span class="kpi-label">${escHtml(t("kpi_winrate"))}</span>
-              <span class="kpi-val" style="color:var(--win-green)">${escHtml(kpis.winrate)}%</span>
+              <span class="kpi-label-row">${kpiLabelIconSvg("winrate")}<span class="kpi-label">${escHtml(t("kpi_winrate"))}</span></span>
+              <span class="kpi-val ${wrToneCls}">${escHtml(kpis.winrate)}<span class="kpi-unit">%</span></span>
               <span class="kpi-sub">${escHtml(winrateSub)}</span>
             </div>
             <div class="kpi-tile">
-              <span class="kpi-label">${escHtml(t("kpi_kd"))}</span>
+              <span class="kpi-label-row">${kpiLabelIconSvg("kd")}<span class="kpi-label">${escHtml(t("kpi_kd"))}</span></span>
               <span class="kpi-val">${Number(kpis.kd || 0).toFixed(2)}</span>
               <span class="kpi-sub">${escHtml(t("kpi_kd_sub"))}</span>
             </div>
             <div class="kpi-tile">
-              <span class="kpi-label">${escHtml(t("kpi_acs"))}</span>
+              <span class="kpi-label-row">${kpiLabelIconSvg("acs")}<span class="kpi-label">${escHtml(t("kpi_acs"))}</span></span>
               <span class="kpi-val">${escHtml(kpis.acs)}</span>
               <span class="kpi-sub">${escHtml(t("kpi_acs_sub"))}</span>
             </div>
             <div class="kpi-tile">
-              <span class="kpi-label">${escHtml(t("kpi_hs"))}</span>
-              <span class="kpi-val" style="color:var(--accent-blue)">${escHtml(kpis.hs_pct)}%</span>
+              <span class="kpi-label-row">${kpiLabelIconSvg("hs")}<span class="kpi-label">${escHtml(t("kpi_hs"))}</span></span>
+              <span class="kpi-val is-accent">${escHtml(kpis.hs_pct)}<span class="kpi-unit">%</span></span>
               <span class="kpi-sub">${escHtml(t("kpi_hs_sub"))}</span>
             </div>
           </div>
 
           <div class="hit-dist-wrap">
-            <div style="display:flex; justify-content:space-between; font-size:12.5px; font-weight:600;">
+            <div class="hit-dist-head">
               <span>${escHtml(t("hit_dist_title"))}</span>
               <span class="sub-muted">${escHtml(t("hit_dist_sub"))}</span>
             </div>
-            <div class="hit-bar">
-              <div class="hit-seg-head" style="width:${hits.head || 0}%"></div>
-              <div class="hit-seg-body" style="width:${hits.body || 0}%"></div>
-              <div class="hit-seg-leg" style="width:${hits.leg || 0}%"></div>
-            </div>
+            ${renderSegmentedHitMeterHtml(hits.head, hits.body, hits.leg)}
             <div class="hit-legend">
               <span><i class="legend-dot" style="background:var(--accent-blue)"></i>${escHtml(t("hit_head"))} ${escHtml(hits.head)}%</span>
-              <span><i class="legend-dot" style="background:var(--text-secondary)"></i>${escHtml(t("hit_body"))} ${escHtml(hits.body)}%</span>
-              <span><i class="legend-dot" style="background:var(--text-muted)"></i>${escHtml(t("hit_leg"))} ${escHtml(hits.leg)}%</span>
+              <span><i class="legend-dot" style="background:rgba(var(--text-primary-rgb),0.56)"></i>${escHtml(t("hit_body"))} ${escHtml(hits.body)}%</span>
+              <span><i class="legend-dot" style="background:rgba(var(--text-primary-rgb),0.22)"></i>${escHtml(t("hit_leg"))} ${escHtml(hits.leg)}%</span>
             </div>
           </div>
         </div>
@@ -2802,7 +2951,22 @@
             <h3 class="section-title">${escHtml(t("top_agents_title"))}</h3>
             <span class="sub-muted">${escHtml(t("top_agents_sub"))}</span>
           </div>
-          <div class="agents-list">${agentsHtml || `<p class="sub-muted">${escHtml(t("no_agents"))}</p>`}</div>
+          <div class="agents-table">
+            ${
+              agentsHtml
+                ? `
+                  <div class="agents-grid-head">
+                    <span>${escHtml(agentColLabel)}</span>
+                    <span>WR</span>
+                    <span>K/D</span>
+                    <span>ACS</span>
+                    <span>HS%</span>
+                  </div>
+                  <div class="agents-list">${agentsHtml}</div>
+                `
+                : `<p class="table-empty-cell">${escHtml(t("no_agents"))}</p>`
+            }
+          </div>
         </div>
       </section>
 
@@ -2810,7 +2974,7 @@
         <div class="section-header-row">
           <h3 class="section-title">${escHtml(t("best_maps_title"))}</h3>
         </div>
-        <div class="maps-grid">${mapsHtml || `<p class="sub-muted">${escHtml(t("no_maps"))}</p>`}</div>
+        ${mapsHtml ? `<div class="maps-grid">${mapsHtml}</div>` : `<p class="table-empty-cell">${escHtml(t("no_maps"))}</p>`}
       </section>
 
       <section class="asteria-card analytics-card">
@@ -2821,7 +2985,21 @@
           </div>
           <span class="asteria-chip chip-tonal">${escHtml(t("match_summary_badge", { n: kpis.matches_analyzed || 0, mode: modeLabel, act: actLabel }))}</span>
         </div>
-        <div class="matches-list">${matchesHtml || `<p class="sub-muted" style="margin:0; line-height:1.5;">${escHtml(emptyMatchesMsg)}</p>`}</div>
+        ${
+          matchesHtml
+            ? `
+              <div class="matches-grid-head">
+                <span>${escHtml(matchColMap)}</span>
+                <span>${escHtml(matchColRes)}</span>
+                <span>K / D / A</span>
+                <span>ACS / ADR</span>
+                <span>HS%</span>
+                <span>RR</span>
+              </div>
+              <div class="matches-list">${matchesHtml}</div>
+            `
+            : `<p class="table-empty-cell" style="line-height:1.5;">${escHtml(emptyMatchesMsg)}</p>`
+        }
       </section>
     `;
   }
@@ -2914,10 +3092,17 @@
       container.innerHTML = `<div class="loading-shell"><div class="asteria-spinner"></div><p>${escHtml(t("loading_stats"))}</p></div>`;
       return;
     }
+    const p = STATE.profileData.player || {};
+    const statsMeta = [p.name && p.tag ? `${p.name}#${p.tag}` : "", p.region ? String(p.region).toUpperCase() : ""]
+      .filter(Boolean)
+      .join(" · ");
     container.innerHTML = `
       <div class="view-inner">
         <div class="view-header-row">
-          <h1 class="view-bicolor-title">${escHtml(t("hero_stats_prefix"))} <span class="accent-word">${escHtml(t("hero_stats_accent"))}</span></h1>
+          <div class="view-title-group">
+            <h1 class="view-bicolor-title">${escHtml(t("hero_stats_prefix"))} <span class="accent-word">${escHtml(t("hero_stats_accent"))}</span></h1>
+            ${statsMeta ? `<span class="view-inline-meta">${escHtml(statsMeta)}</span>` : ""}
+          </div>
         </div>
         ${renderProfileMarkup(STATE.profileData, "stats")}
       </div>
@@ -3029,7 +3214,9 @@
     container.innerHTML = `
       <div class="view-inner">
         <div class="view-header-row">
-          <h1 class="view-bicolor-title">${escHtml(t("hero_search_prefix"))} <span class="accent-word">${escHtml(t("hero_search_accent"))}</span></h1>
+          <div class="view-title-group">
+            <h1 class="view-bicolor-title">${escHtml(t("hero_search_prefix"))} <span class="accent-word">${escHtml(t("hero_search_accent"))}</span></h1>
+          </div>
         </div>
 
         <section class="asteria-card search-hero-card">
@@ -3493,7 +3680,7 @@
                 <div class="palette-grid">
                   ${paletteChipsHtml}
                   <label class="palette-chip" title="${escHtml(t("settings_custom_color"))}">
-                    <input id="custom-seed-picker" type="color" value="${escHtml(s.seed_color || "#5B8CFF")}" style="width:18px; height:18px; border:none; background:none; padding:0; cursor:pointer;" />
+                    <input id="custom-seed-picker" type="color" value="${escHtml(s.seed_color || "#4F6EF7")}" style="width:18px; height:18px; border:none; background:none; padding:0; cursor:pointer;" />
                     <span>${escHtml(t("settings_custom_color"))}</span>
                   </label>
                 </div>
@@ -4861,7 +5048,7 @@
 
     body.innerHTML = `
       <div class="mini-stat-box" style="padding:14px;">
-        <img src="${escHtml(modalAvatar)}" alt="" style="width:48px; height:48px; border-radius:12px;" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+        <img src="${escHtml(mediaImgUrl(modalAvatar) || makeMonogramIconData(player.agent?.name || player.name))}" data-orig-src="${escHtml(mediaImgUrl(modalAvatar))}" data-fallback-label="${escHtml(player.agent?.name || player.name || "")}" alt="" style="width:48px; height:48px; border-radius:12px;" onerror="window.__asteriaImgErr(this, false)" />
         <div style="flex:1; min-width:0;">
           <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
             <span style="font-weight:700; font-size:15.5px;">${escHtml(modalHeadTitle)}</span>
@@ -4897,19 +5084,19 @@
       <div class="player-summary-kpis">
         <div class="kpi-tile" style="padding:11px 12px;">
           <span class="kpi-label">${escHtml(t("player_modal_act_wr"))}</span>
-          <span class="kpi-val" style="font-size:20px; color:var(--win-green);">${escHtml(player.act_winrate ?? 0)}%</span>
+          <span class="kpi-val is-pos" style="font-size:18px;">${escHtml(player.act_winrate ?? 0)}<span class="kpi-unit">%</span></span>
         </div>
         <div class="kpi-tile" style="padding:11px 12px;">
           <span class="kpi-label">${escHtml(t("player_modal_act_rec"))}</span>
-          <span class="kpi-val" style="font-size:20px;">${escHtml(player.act_wins ?? 0)}${winChar}-${escHtml(player.act_losses ?? 0)}${lossChar}</span>
+          <span class="kpi-val" style="font-size:18px;">${escHtml(player.act_wins ?? 0)}${winChar}-${escHtml(player.act_losses ?? 0)}${lossChar}</span>
         </div>
         <div class="kpi-tile" style="padding:11px 12px;">
           <span class="kpi-label">${escHtml(t("player_modal_kd"))}</span>
-          <span class="kpi-val" style="font-size:20px;">${player.kd != null ? Number(player.kd).toFixed(2) : "—"}</span>
+          <span class="kpi-val" style="font-size:18px;">${player.kd != null ? Number(player.kd).toFixed(2) : "—"}</span>
         </div>
         <div class="kpi-tile" style="padding:11px 12px;">
           <span class="kpi-label">${escHtml(t("player_modal_hs"))}</span>
-          <span class="kpi-val" style="font-size:20px;">${player.hs_pct != null ? `${player.hs_pct}%` : "—"}</span>
+          <span class="kpi-val" style="font-size:18px;">${player.hs_pct != null ? `${player.hs_pct}<span class="kpi-unit">%</span>` : "—"}</span>
         </div>
       </div>
 
@@ -4968,16 +5155,16 @@
     const sbGroup = kind === "enemy" ? "enemy" : "ally";
     const rowsHtml = (players || [])
       .map((pl, idx) => {
-        const agentIcon = pl.agent?.icon || FALLBACK_ICON_DATA;
-        const tierIcon = pl.tier?.small_icon || pl.tier?.large_icon || FALLBACK_ICON_DATA;
+        const agentIcon = mediaImgUrl(pl.agent?.icon) || makeMonogramIconData(pl.agent?.name);
+        const tierIcon = mediaImgUrl(pl.tier?.small_icon || pl.tier?.large_icon) || FALLBACK_ICON_DATA;
         const rankName = I18n.localizeRankName(pl.tier?.name, curLang);
         const canSearch = isSearchablePlayer(pl);
         const riotIdLabel = canSearch ? `${pl.name.trim()}#${pl.tag.trim()}` : "";
         return `
           <div class="sb-row ${pl.is_target ? "is-target" : ""} ${canSearch ? "is-clickable" : ""}" data-sb-group="${sbGroup}" data-sb-idx="${idx}" tabindex="${canSearch ? "0" : "-1"}" role="button" title="${canSearch ? escHtml(t("match_modal_search_tip", { id: riotIdLabel })) : escHtml(t("player_unsearchable"))}">
             <div class="player-cell">
-              <div class="agent-avatar-wrap" style="width:34px; height:34px; border-radius:9px;">
-                <img src="${escHtml(agentIcon)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+              <div class="agent-avatar-wrap" style="width:30px; height:30px;">
+                <img src="${escHtml(agentIcon)}" data-orig-src="${escHtml(agentIcon)}" data-fallback-label="${escHtml(pl.agent?.name || "")}" alt="" onerror="window.__asteriaImgErr(this, false)" />
               </div>
               <div class="player-name-block">
                 <div class="player-name-line">
@@ -5150,11 +5337,40 @@
     }
   }
 
+  function liveHasPendingPlayers(data) {
+    if (!data || data.source !== "riot_local") return false;
+    if (data.state !== "INGAME" && data.state !== "PREGAME") return false;
+    const rows = [
+      ...(Array.isArray(data.ally_team) ? data.ally_team : []),
+      ...(Array.isArray(data.enemy_team) ? data.enemy_team : []),
+      ...(Array.isArray(data.lobby_players) ? data.lobby_players : []),
+    ];
+    return rows.some((p) => {
+      if (!p) return false;
+      if (p.rank_loading || p.incognito_resolving) return true;
+      if (!p.incognito && (!p.name || p.name === "Jugador")) return true;
+      return false;
+    });
+  }
+
+  function scheduleFastLivePollIfNeeded(data) {
+    if (STATE.fastPollTimer) {
+      clearTimeout(STATE.fastPollTimer);
+      STATE.fastPollTimer = null;
+    }
+    if (!STATE.windowHidden && STATE.view === "live" && liveHasPendingPlayers(data)) {
+      STATE.fastPollTimer = setTimeout(() => {
+        STATE.fastPollTimer = null;
+        if (!STATE.windowHidden && STATE.view === "live") pollLiveOnce();
+      }, 2200);
+    }
+  }
+
   async function pollLiveOnce() {
     if (STATE.livePollInFlight) return;
     STATE.livePollInFlight = true;
     try {
-      const data = await apiGet("/api/live");
+      const data = await apiGet("/api/live", 20000);
       STATE.lastSyncAt = new Date();
       const sig = JSON.stringify(data);
       if (sig !== STATE.liveSignature) {
@@ -5169,6 +5385,7 @@
           syncEl.textContent = t("dock_synced_at", { time: formatSyncClock(STATE.lastSyncAt) });
         }
       }
+      scheduleFastLivePollIfNeeded(data);
     } catch (_) {
       // Quietly tolerate transient local fetch hiccup during polling
     } finally {
@@ -5181,11 +5398,12 @@
     btn?.classList.add("spinning");
     try {
       if (showToast) await apiPost("/api/refresh", {});
-      const [boot, live, profile] = await Promise.all([
-        apiGet("/api/bootstrap"),
-        apiGet("/api/live"),
-        apiGet(`/api/profile?mode=${encodeURIComponent(STATE.profileMode)}&act=${encodeURIComponent(STATE.profileAct)}`),
-      ]);
+      const profileUrl = `/api/profile?mode=${encodeURIComponent(STATE.profileMode)}&act=${encodeURIComponent(STATE.profileAct)}`;
+      const prioritizeStats = STATE.view === "stats";
+
+      // Load bootstrap + active view's primary data first so Live Match never blocks on
+      // 20 match-detail requests or competes simultaneously for Riot PD rate limits.
+      const boot = await apiGet("/api/bootstrap", 15000);
       STATE.appVersion = boot.app?.version || "1.0.0";
       STATE.settings = boot.settings;
       STATE.diagnostics = boot.diagnostics;
@@ -5196,15 +5414,48 @@
         STATE.windowHidden = Boolean(boot.background.window_hidden);
       }
       if (boot.update) STATE.update = boot.update;
-      STATE.liveData = live;
-      STATE.liveSignature = JSON.stringify(live);
-      STATE.profileData = profile;
-      STATE.lastSyncAt = new Date();
-      applyCurrentTheme();
-      updateRailAndHeader();
-      updateDockUpdatePill();
-      ensureUpdatePolling();
-      navigateTo(STATE.view, { pushHistory: false });
+
+      if (prioritizeStats) {
+        const profile = await apiGet(profileUrl, 30000);
+        STATE.profileData = profile;
+        STATE.lastSyncAt = new Date();
+        applyCurrentTheme();
+        updateRailAndHeader();
+        updateDockUpdatePill();
+        ensureUpdatePolling();
+        navigateTo(STATE.view, { pushHistory: false });
+
+        try {
+          const live = await apiGet("/api/live", 20000);
+          STATE.liveData = live;
+          STATE.liveSignature = JSON.stringify(live);
+          STATE.lastSyncAt = new Date();
+          applyCurrentTheme();
+          updateRailAndHeader();
+          if (STATE.view === "live") renderLiveView();
+          scheduleFastLivePollIfNeeded(live);
+        } catch (_) {}
+      } else {
+        const live = await apiGet("/api/live", 20000);
+        STATE.liveData = live;
+        STATE.liveSignature = JSON.stringify(live);
+        STATE.lastSyncAt = new Date();
+        applyCurrentTheme();
+        updateRailAndHeader();
+        updateDockUpdatePill();
+        ensureUpdatePolling();
+        navigateTo(STATE.view, { pushHistory: false });
+        scheduleFastLivePollIfNeeded(live);
+
+        try {
+          const profile = await apiGet(profileUrl, 30000);
+          STATE.profileData = profile;
+          applyCurrentTheme();
+          updateRailAndHeader();
+          if (STATE.view === "stats") renderStatsView();
+        } catch (_) {}
+      }
+
       if (showToast) showSnackbar(t("toast_refreshed"));
     } catch (err) {
       showSnackbar(`Error: ${err.message}`);

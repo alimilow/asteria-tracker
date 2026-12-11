@@ -1,4 +1,4 @@
-/* Asteria UI · Core Primitives, Buttons, Inputs, Toggle Switches & Feedback */
+/* Asteria UI · Carbon Technical Primitives, Controls, Selects & Feedback */
 
 *, *::before, *::after {
   box-sizing: border-box;
@@ -11,7 +11,7 @@ html, body {
   background: var(--shell-bg);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -29,8 +29,8 @@ button {
 }
 
 :focus-visible {
-  outline: 2px solid rgba(var(--accent-blue-rgb), 0.72);
-  outline-offset: 2px;
+  outline: 1.5px solid rgba(var(--accent-blue-rgb), 0.78);
+  outline-offset: 1px;
 }
 
 ::-webkit-scrollbar {
@@ -43,12 +43,12 @@ button {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(var(--text-primary-rgb), 0.14);
-  border-radius: 999px;
+  background: rgba(var(--text-primary-rgb), 0.12);
+  border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(var(--text-primary-rgb), 0.26);
+  background: rgba(var(--text-primary-rgb), 0.24);
 }
 
 .hidden {
@@ -59,42 +59,40 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
-/* Buttons & Pill Actions */
+/* Buttons */
 .asteria-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  height: 36px;
-  padding: 0 16px;
-  border-radius: var(--radius-pill);
-  border: 1px solid transparent;
-  font-size: 13px;
-  font-weight: 600;
+  gap: 7px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--card-elevated);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 500;
   letter-spacing: -0.005em;
   cursor: pointer;
   white-space: nowrap;
   transition:
-    transform var(--dur-fast) var(--ease-standard),
     background-color var(--dur-fast) var(--ease-standard),
     border-color var(--dur-fast) var(--ease-standard),
     color var(--dur-fast) var(--ease-standard),
     opacity var(--dur-fast) var(--ease-standard);
 }
 
-.asteria-btn:active {
-  transform: scale(0.98);
-}
-
 .asteria-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.42;
   cursor: not-allowed;
-  transform: none;
 }
 
 .asteria-btn-filled {
   background: var(--accent-blue);
+  border-color: var(--accent-blue);
   color: var(--accent-on);
+  font-weight: 600;
 }
 
 .asteria-btn-filled:hover:not(:disabled) {
@@ -102,25 +100,26 @@ button {
 }
 
 .asteria-btn-tonal {
-  background: var(--pill-bg);
-  border-color: var(--border-hairline);
+  background: var(--card-elevated);
+  border-color: var(--border-subtle);
   color: var(--text-primary);
 }
 
 .asteria-btn-tonal:hover:not(:disabled) {
-  background: var(--pill-active-bg);
-  border-color: var(--border-subtle);
+  background: var(--hover-surface);
+  border-color: var(--border-strong);
 }
 
 .asteria-btn-outlined {
   background: transparent;
   border-color: var(--border-subtle);
-  color: var(--text-primary);
+  color: var(--text-secondary);
 }
 
 .asteria-btn-outlined:hover:not(:disabled) {
   background: var(--hover-surface);
   border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 .asteria-pill-btn {
@@ -128,35 +127,32 @@ button {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 14px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-hairline);
-  background: var(--icon-box-bg);
+  height: 29px;
+  padding: 0 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--card-elevated);
   color: var(--text-primary);
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
   transition:
     background-color var(--dur-fast) var(--ease-standard),
     border-color var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard),
-    transform var(--dur-fast) var(--ease-standard);
+    color var(--dur-fast) var(--ease-standard);
 }
 
 .asteria-pill-btn:hover:not(:disabled) {
-  background: var(--pill-active-bg);
-  border-color: var(--border-subtle);
-}
-
-.asteria-pill-btn:active:not(:disabled) {
-  transform: scale(0.98);
+  background: var(--hover-surface);
+  border-color: var(--border-strong);
 }
 
 .asteria-pill-btn.primary {
   background: var(--accent-blue);
-  border-color: transparent;
+  border-color: var(--accent-blue);
   color: var(--accent-on);
+  font-weight: 600;
 }
 
 .asteria-pill-btn.primary:hover:not(:disabled) {
@@ -164,39 +160,38 @@ button {
 }
 
 .asteria-pill-btn.danger {
-  background: rgba(239, 68, 68, 0.12);
-  border-color: rgba(239, 68, 68, 0.28);
-  color: #F87171;
+  background: var(--loss-red-soft);
+  border-color: rgba(229, 83, 75, 0.28);
+  color: var(--loss-red);
 }
 
 .asteria-pill-btn.danger:hover:not(:disabled) {
-  background: rgba(239, 68, 68, 0.22);
-  border-color: rgba(239, 68, 68, 0.45);
-  color: #FCA5A5;
+  background: rgba(229, 83, 75, 0.18);
+  border-color: rgba(229, 83, 75, 0.44);
+  color: var(--loss-on-soft);
 }
 
 html[data-theme="light"] .asteria-pill-btn.danger {
-  background: rgba(220, 38, 38, 0.08);
-  border-color: rgba(220, 38, 38, 0.24);
-  color: #B91C1C;
+  background: rgba(208, 56, 48, 0.08);
+  border-color: rgba(208, 56, 48, 0.24);
+  color: #b91c1c;
 }
 
 html[data-theme="light"] .asteria-pill-btn.danger:hover:not(:disabled) {
-  background: rgba(220, 38, 38, 0.14);
-  border-color: rgba(220, 38, 38, 0.36);
-  color: #991B1B;
+  background: rgba(208, 56, 48, 0.14);
+  border-color: rgba(208, 56, 48, 0.36);
+  color: #991b1b;
 }
 
 .asteria-pill-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.42;
   cursor: not-allowed;
-  transform: none;
 }
 
 .asteria-icon-btn {
-  width: 34px;
-  height: 34px;
-  border-radius: var(--radius-row);
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-hairline);
   background: transparent;
   color: var(--text-secondary);
@@ -207,23 +202,22 @@ html[data-theme="light"] .asteria-pill-btn.danger:hover:not(:disabled) {
   transition:
     background-color var(--dur-fast) var(--ease-standard),
     border-color var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard),
-    transform var(--dur-fast) var(--ease-standard);
+    color var(--dur-fast) var(--ease-standard);
 }
 
 .asteria-icon-btn svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
 }
 
 .asteria-icon-btn:hover:not(:disabled) {
   background: var(--hover-surface);
-  border-color: var(--border-subtle);
+  border-color: var(--border-strong);
   color: var(--text-primary);
 }
 
 .asteria-icon-btn:disabled {
-  opacity: 0.36;
+  opacity: 0.35;
   cursor: not-allowed;
 }
 
@@ -235,45 +229,46 @@ html[data-theme="light"] .asteria-pill-btn.danger:hover:not(:disabled) {
   to { transform: rotate(360deg); }
 }
 
-/* Chips & Cards */
+/* Badges / Chips & Cards */
 .asteria-chip {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 28px;
-  padding: 0 11px;
-  border-radius: var(--radius-pill);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: -0.005em;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-badge);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.005em;
+  font-variant-numeric: tabular-nums;
 }
 
 .chip-tonal {
-  background: var(--pill-bg);
+  background: var(--card-elevated);
   color: var(--text-secondary);
   border: 1px solid var(--border-hairline);
 }
 
 .asteria-card {
   background: var(--card-bg);
-  border: 1px solid var(--border-hairline);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-card);
   transition: background-color var(--dur-med) var(--ease-standard), border-color var(--dur-med) var(--ease-standard);
 }
 
-/* Cobalt Toggle Switch */
+/* Compact Toggle Switch */
 .asteria-switch {
   position: relative;
   display: inline-flex;
   align-items: center;
-  width: 44px;
-  height: 24px;
+  width: 38px;
+  height: 20px;
   flex-shrink: 0;
   cursor: pointer;
 }
 
 .asteria-switch.is-disabled {
-  opacity: 0.48;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
@@ -287,10 +282,10 @@ html[data-theme="light"] .asteria-pill-btn.danger:hover:not(:disabled) {
 
 .asteria-switch-track {
   position: relative;
-  width: 44px;
-  height: 24px;
+  width: 38px;
+  height: 20px;
   border-radius: var(--radius-pill);
-  background: var(--icon-box-bg);
+  background: var(--card-elevated);
   border: 1px solid var(--border-subtle);
   transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
 }
@@ -300,16 +295,16 @@ html[data-theme="light"] .asteria-pill-btn.danger:hover:not(:disabled) {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 18px;
-  height: 18px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
-  background: #D4D4DC;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  background: var(--text-secondary);
   transition: transform var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard);
 }
 
 html[data-theme="light"] .asteria-switch-track::after {
-  background: #FFFFFF;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(9, 9, 11, 0.22);
 }
 
 .asteria-switch input:checked + .asteria-switch-track {
@@ -318,25 +313,25 @@ html[data-theme="light"] .asteria-switch-track::after {
 }
 
 .asteria-switch input:checked + .asteria-switch-track::after {
-  transform: translateX(20px);
-  background: #FFFFFF;
+  transform: translateX(18px);
+  background: #ffffff;
 }
 
 .asteria-switch input:focus-visible + .asteria-switch-track {
-  box-shadow: 0 0 0 3px rgba(var(--accent-blue-rgb), 0.28);
+  box-shadow: 0 0 0 2px rgba(var(--accent-blue-rgb), 0.35);
 }
 
-/* Inputs & Selects */
+/* Inputs & Native Selects */
 .asteria-input, .asteria-native-select {
-  height: 38px;
-  padding: 0 13px;
-  border-radius: var(--radius-row);
-  border: 1px solid var(--border-hairline);
-  background: var(--surface-panel);
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--chrome-bg);
   color: var(--text-primary);
-  font-size: 13.5px;
+  font-size: 12.5px;
   outline: none;
-  transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard);
+  transition: border-color var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard);
 }
 
 .asteria-input::placeholder {
@@ -344,13 +339,12 @@ html[data-theme="light"] .asteria-switch-track::after {
 }
 
 .asteria-input:hover, .asteria-native-select:hover {
-  border-color: var(--border-subtle);
+  border-color: var(--border-strong);
 }
 
 .asteria-input:focus, .asteria-native-select:focus {
-  border-color: rgba(var(--accent-blue-rgb), 0.7);
-  box-shadow: 0 0 0 3px rgba(var(--accent-blue-rgb), 0.16);
-  background: var(--card-bg);
+  border-color: rgba(var(--accent-blue-rgb), 0.72);
+  background: var(--card-elevated);
 }
 
 .asteria-native-select option {
@@ -369,16 +363,16 @@ html[data-theme="light"] .asteria-switch-track::after {
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
-  height: 34px;
-  padding: 0 10px 0 12px;
-  border-radius: var(--radius-row);
-  border: 1px solid var(--border-hairline);
-  background: var(--surface-panel);
+  height: 30px;
+  padding: 0 9px 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--chrome-bg);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
@@ -387,20 +381,18 @@ html[data-theme="light"] .asteria-switch-track::after {
   transition:
     border-color var(--dur-fast) var(--ease-standard),
     background-color var(--dur-fast) var(--ease-standard),
-    box-shadow var(--dur-fast) var(--ease-standard),
     color var(--dur-fast) var(--ease-standard);
 }
 
 .asteria-select-trigger:hover {
-  border-color: var(--border-subtle);
+  border-color: var(--border-strong);
   background: var(--card-elevated);
 }
 
 .asteria-select.is-open .asteria-select-trigger,
 .asteria-select-trigger:focus-visible {
-  border-color: rgba(var(--accent-blue-rgb), 0.72);
-  box-shadow: 0 0 0 3px rgba(var(--accent-blue-rgb), 0.16);
-  background: var(--card-bg);
+  border-color: rgba(var(--accent-blue-rgb), 0.65);
+  background: var(--card-elevated);
 }
 
 .asteria-select-trigger-main {
@@ -413,7 +405,7 @@ html[data-theme="light"] .asteria-switch-track::after {
 
 .asteria-select-trigger-label {
   color: var(--text-primary);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: -0.005em;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -421,18 +413,19 @@ html[data-theme="light"] .asteria-switch-track::after {
 
 .asteria-select-trigger-meta {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   flex-shrink: 0;
 }
 
 .asteria-select-chevron {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   color: var(--text-muted);
   flex-shrink: 0;
-  transition: transform 150ms var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+  transition: transform 140ms var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .asteria-select.is-open .asteria-select-chevron {
@@ -441,16 +434,16 @@ html[data-theme="light"] .asteria-switch-track::after {
 }
 
 .asteria-select.filter-select-act .asteria-select-trigger {
-  height: 32px;
-  min-width: 215px;
+  height: 30px;
+  min-width: 210px;
 }
 
 .asteria-select.settings-region-select .asteria-select-trigger {
-  height: 34px;
-  min-width: 146px;
+  height: 30px;
+  min-width: 140px;
 }
 
-/* Floating portal popover (never clipped by card overflow) */
+/* Floating portal popover */
 .asteria-select-popover {
   position: fixed;
   z-index: 9200;
@@ -458,22 +451,22 @@ html[data-theme="light"] .asteria-switch-track::after {
   max-height: 292px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 5px;
-  border-radius: 12px;
-  border: 1px solid var(--border-subtle);
+  padding: 4px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--border-strong);
   background: var(--card-elevated);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.52), 0 4px 12px rgba(0, 0, 0, 0.28);
+  box-shadow: var(--shadow-tooltip);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   opacity: 0;
-  transform: translateY(-4px) scale(0.985);
+  transform: translateY(-4px) scale(0.99);
   transform-origin: top center;
-  transition: opacity 115ms var(--ease-standard), transform 115ms var(--ease-standard);
+  transition: opacity 110ms var(--ease-standard), transform 110ms var(--ease-standard);
 }
 
 .asteria-select-popover.is-above {
-  transform: translateY(4px) scale(0.985);
+  transform: translateY(4px) scale(0.99);
   transform-origin: bottom center;
 }
 
@@ -482,12 +475,8 @@ html[data-theme="light"] .asteria-switch-track::after {
   transform: translateY(0) scale(1);
 }
 
-html[data-theme="light"] .asteria-select-popover {
-  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.08);
-}
-
 .asteria-select-popover::-webkit-scrollbar {
-  width: 6px;
+  width: 5px;
 }
 
 .asteria-select-popover::-webkit-scrollbar-track {
@@ -495,32 +484,28 @@ html[data-theme="light"] .asteria-select-popover {
 }
 
 .asteria-select-popover::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 9999px;
-}
-
-html[data-theme="light"] .asteria-select-popover::-webkit-scrollbar-thumb {
-  background: rgba(15, 23, 42, 0.16);
+  background: rgba(var(--text-primary-rgb), 0.14);
+  border-radius: 3px;
 }
 
 .asteria-select-option {
   width: 100%;
-  min-height: 34px;
-  padding: 6px 10px;
+  min-height: 30px;
+  padding: 5px 8px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-badge);
   background: transparent;
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 12.5px;
+  font-size: 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 12px;
   cursor: pointer;
   text-align: left;
   outline: none;
-  transition: background-color 110ms var(--ease-standard), border-color 110ms var(--ease-standard), color 110ms var(--ease-standard);
+  transition: background-color 100ms var(--ease-standard), border-color 100ms var(--ease-standard), color 100ms var(--ease-standard);
 }
 
 .asteria-select-option:hover,
@@ -529,14 +514,14 @@ html[data-theme="light"] .asteria-select-popover::-webkit-scrollbar-thumb {
 }
 
 .asteria-select-option.is-selected {
-  background: rgba(var(--accent-blue-rgb), 0.13);
+  background: rgba(var(--accent-blue-rgb), 0.12);
   border-color: rgba(var(--accent-blue-rgb), 0.24);
 }
 
 .asteria-select-option-left {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
 }
 
@@ -555,13 +540,14 @@ html[data-theme="light"] .asteria-select-popover::-webkit-scrollbar-thumb {
 .asteria-select-option-right {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
 .asteria-select-option-meta {
   font-family: var(--font-mono);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   white-space: nowrap;
 }
@@ -570,26 +556,30 @@ html[data-theme="light"] .asteria-select-popover::-webkit-scrollbar-thumb {
   font-family: var(--font-mono);
   font-size: 10.5px;
   font-weight: 600;
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: var(--icon-box-bg);
+  font-variant-numeric: tabular-nums;
+  padding: 1px 5px;
+  border-radius: var(--radius-micro);
+  background: var(--chrome-bg);
+  border: 1px solid var(--border-hairline);
   color: var(--text-secondary);
   white-space: nowrap;
 }
 
 .asteria-select-option-badge.is-win {
   background: var(--win-green-soft);
+  border-color: rgba(var(--win-green-rgb), 0.22);
   color: var(--win-green);
 }
 
 .asteria-select-option-badge.is-loss {
   background: var(--loss-red-soft);
+  border-color: rgba(var(--enemy-coral-rgb), 0.24);
   color: var(--enemy-coral);
 }
 
 .asteria-select-check {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   color: var(--accent-blue);
   flex-shrink: 0;
   opacity: 0;
@@ -601,39 +591,39 @@ html[data-theme="light"] .asteria-select-popover::-webkit-scrollbar-thumb {
 
 .asteria-select-divider {
   height: 1px;
-  margin: 3px 6px;
+  margin: 3px 4px;
   background: var(--border-hairline);
   flex-shrink: 0;
 }
 
-/* Floating Snackbar positioned above the Bottom Telemetry Dock */
+/* Floating Snackbar positioned above the Bottom Status Bar */
 .asteria-snackbar {
   position: fixed;
-  bottom: calc(var(--dock-height) + 16px);
+  bottom: calc(var(--dock-height) + 12px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 950;
-  padding: 10px 18px;
-  border-radius: var(--radius-pill);
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
   background: var(--card-elevated);
   color: var(--text-primary);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-tooltip);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
-  animation: snackFadeIn 180ms var(--ease-standard);
+  animation: snackFadeIn 150ms var(--ease-standard);
 }
 
 @keyframes snackFadeIn {
-  from { opacity: 0; transform: translate(-50%, 8px); }
+  from { opacity: 0; transform: translate(-50%, 6px); }
   to { opacity: 1; transform: translate(-50%, 0); }
 }
 
 .asteria-spinner {
-  width: 30px;
-  height: 30px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
-  border: 2.5px solid var(--icon-box-bg);
+  border: 2px solid var(--border-subtle);
   border-top-color: var(--accent-blue);
-  animation: asteriaSpin 720ms linear infinite;
+  animation: asteriaSpin 700ms linear infinite;
 }

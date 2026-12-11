@@ -3636,5 +3636,480 @@ class TestBackgroundModeAndTray(unittest.TestCase):
                 g3.release()
 
 
+class TestStabilityAndOfflineResilience(unittest.TestCase):
+    def test_windows_discord_pipe_discovery_and_multi_pipe_handshake(self) -> None:
+        import asyncio
+        import struct
+        from asteria.discord_rpc import (
+            DiscordNotFound,
+            InvalidPipe,
+            _AsteriaPresence,
+            discover_windows_discord_pipes,
+        )
+
+        self.assertEqual(len(discover_windows_discord_pipes()), 10)
+        self.assertEqual(discover_windows_discord_pipes()[0], r"\\.\pipe\discord-ipc-0")
+        self.assertEqual(discover_windows_discord_pipes(2), [r"\\.\pipe\discord-ipc-2"])
+
+        if _AsteriaPresence is None:
+            self.skipTest("pypresence is not installed")
+
+        # Verify _AsteriaPresence skips missing/broken pipes (0, 1) and connects to pipe 2
+        loop = asyncio.new_event_loop()
+        try:
+            pres = _AsteriaPresence("1234567890", loop=loop, connection_timeout=1, response_timeout=1)
+            attempted: list[str] = []
+
+            class _FakeWriter:
+                def __init__(self) -> None:
+                    self.writes: list[bytes] = []
+                    self.closed = False
+
+                def write(self, data: bytes) -> None:
+                    self.writes.append(data)
+
+                def close(self) -> None:
+                    self.closed = True
+
+            class _FakeReader:
+                def __init__(self, payload: bytes) -> None:
+                    self._buf = bytearray(payload)
+
+                async def readexactly(self, n: int) -> bytes:
+                    if len(self._buf) < n:
+                        raise asyncio.IncompleteReadError(bytes(self._buf), n)
+                    out = bytes(self._buf[:n])
+                    del self._buf[:n]
+                    return out
+
+            ready_body = json.dumps({"cmd": "DISPATCH", "evt": "READY", "data": {}}).encode("utf-8")
+            ready_frame = struct.pack("<ii", 1, len(ready_body)) + ready_body
+
+            async def fake_create_rw(ipc_path: str) -> None:
+                attempted.append(ipc_path)
+                if ipc_path.endswith("-0"):
+                    raise FileNotFoundError("no pipe 0")
+                if ipc_path.endswith("-1"):
+                    # Pipe exists but drops immediately during handshake
+                    pres.sock_writer = _FakeWriter()
+                    pres.sock_reader = _FakeReader(b"")
+                    return
+                pres.sock_writer = _FakeWriter()
+                pres.sock_reader = _FakeReader(ready_frame)
+
+            with patch("asteria.discord_rpc.sys.platform", "win32"), patch.object(
+                pres, "create_reader_writer", side_effect=fake_create_rw
+            ):
+                loop.run_until_complete(pres.handshake())
+
+            self.assertEqual(
+                attempted,
+                [
+                    r"\\.\pipe\discord-ipc-0",
+                    r"\\.\pipe\discord-ipc-1",
+                    r"\\.\pipe\discord-ipc-2",
+                ],
+            )
+            self.assertEqual(pres._connected_ipc_path, r"\\.\pipe\discord-ipc-2")
+
+            # When every pipe fails, handshake raises DiscordNotFound cleanly
+            async def fake_all_missing(ipc_path: str) -> None:
+                raise InvalidPipe()
+
+            with patch("asteria.discord_rpc.sys.platform", "win32"), patch.object(
+                pres, "create_reader_writer", side_effect=fake_all_missing
+            ):
+                with self.assertRaises(DiscordNotFound):
+                    loop.run_until_complete(pres.handshake())
+        finally:
+            loop.close()
+
+    def test_henrik_circuit_breaker_and_riot_non_blocking_enrichment(self) -> None:
+        import requests as req_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = AssetsService(cache_dir=tmp)
+            henrik = HenrikClient(assets)
+            rc = RiotLocalClient(assets, henrik=henrik)
+
+            # 1. Henrik network timeout trips circuit breaker so subsequent lookups fail-fast in 0ms
+            net_calls = 0
+
+            def fake_timeout(url, headers=None, timeout=None):
+                nonlocal net_calls
+                net_calls += 1
+                raise req_mod.ConnectTimeout("timed out")
+
+            with patch.object(henrik._session, "get", side_effect=fake_timeout):
+                self.assertIsNone(henrik.lookup_name_by_puuid("p-1", "key1"))
+                self.assertTrue(henrik.is_puuid_lookup_in_cooldown())
+                self.assertIsNone(henrik.lookup_name_by_puuid("p-2", "key1"))
+                self.assertIsNone(henrik.lookup_name_by_puuid("p-3", "key1"))
+            self.assertEqual(net_calls, 1)
+
+            henrik.clear_cache()
+            self.assertFalse(henrik.is_puuid_lookup_in_cooldown())
+
+            # 2. _enrich_players respects time budget and picks up deferred players immediately on next poll
+            auth = {"access_token": "tok", "entitlement_token": "ent", "puuid": "p_self"}
+            mmr_seen: list[str] = []
+
+            def slow_other(shard, auth_arg, puuid):
+                mmr_seen.append(puuid)
+                if puuid == "p_slow" and mmr_seen.count("p_slow") == 1:
+                    time.sleep(0.8)
+                return {
+                    **extract_peak_tier(None),
+                    "current_tier": 15 if puuid == "p_self" else 18,
+                    "peak_tier": 18,
+                    "rr": 65,
+                    "form": [],
+                    "last_rr_change": 0,
+                    "recent_matches": [],
+                    "mmr_ok": True,
+                    "upd_ok": True,
+                }
+
+            with patch.object(rc, "_fetch_names", return_value={"p_self": ("Ali", "rawr"), "p_slow": ("Slow", "123")}), patch.object(
+                rc, "_fetch_player_mmr_and_form", side_effect=slow_other
+            ):
+                t0 = time.monotonic()
+                first = rc._enrich_players(
+                    "m-budget",
+                    ["p_slow", "p_self"],
+                    "na",
+                    auth,
+                    self_puuid="p_self",
+                    time_budget_sec=0.2,
+                )
+                elapsed = time.monotonic() - t0
+                # Returns promptly without blocking for the slow player, while p_self is resolved
+                self.assertLess(elapsed, 0.75)
+                self.assertTrue(first["p_self"]["mmr_ok"])
+                self.assertEqual(first["p_self"]["current_tier"], 15)
+                self.assertFalse(first["p_slow"]["mmr_ok"])
+
+                # Next poll immediately retries deferred p_slow (no 4.5s penalty cooldown)
+                second = rc._enrich_players(
+                    "m-budget",
+                    ["p_slow", "p_self"],
+                    "na",
+                    auth,
+                    self_puuid="p_self",
+                    time_budget_sec=2.0,
+                )
+                self.assertTrue(second["p_slow"]["mmr_ok"])
+                self.assertEqual(second["p_slow"]["current_tier"], 18)
+
+    def test_riot_recovery_past_five_retries_401_refresh_and_ffa_no_history(self) -> None:
+        from asteria.riot_client import LockfileInfo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = AssetsService(cache_dir=tmp)
+            rc = RiotLocalClient(assets)
+            auth = {"access_token": "old-tok", "entitlement_token": "ent", "puuid": "p_self"}
+            fake_clock = [100.0]
+
+            # 1. _pd_request_with_retry refreshes auth token on 401 and succeeds
+            rc._active_lockfile = LockfileInfo("Riot Client", 1, 1234, "pwd", "https")
+            seen_auth_headers: list[str] = []
+
+            def fake_401_then_200(method, url, headers=None, **kwargs):
+                seen_auth_headers.append((headers or {}).get("Authorization", ""))
+                if len(seen_auth_headers) == 1:
+                    return _FakeResponse(401)
+                return _FakeResponse(200, [{"Subject": "p_self", "GameName": "Ali", "TagLine": "rawr"}])
+
+            with patch.object(
+                rc,
+                "get_local_auth",
+                return_value={"access_token": "fresh-tok", "entitlement_token": "ent2", "puuid": "p_self"},
+            ), patch.object(rc._remote_session, "request", side_effect=fake_401_then_200):
+                st, data = rc._pd_request_with_retry("PUT", "https://pd.na.a.pvp.net/name-service/v2/players", auth, json_body=["p_self"])
+            self.assertEqual(st, 200)
+            self.assertEqual(seen_auth_headers, ["Bearer old-tok", "Bearer fresh-tok"])
+            self.assertEqual(auth["access_token"], "fresh-tok")
+
+            # 2. _enrich_players never permanently gives up after 5 retries — heals on retry #6
+            attempts = 0
+
+            def fail_five_then_ok(shard, auth_arg, puuid):
+                nonlocal attempts
+                attempts += 1
+                if attempts <= 5:
+                    return {
+                        **extract_peak_tier(None),
+                        "form": [],
+                        "last_rr_change": 0,
+                        "recent_matches": [],
+                        "mmr_ok": False,
+                        "upd_ok": False,
+                    }
+                return {
+                    **extract_peak_tier(None),
+                    "current_tier": 12,
+                    "peak_tier": 14,
+                    "rr": 89,
+                    "act_wins": 10,
+                    "act_losses": 8,
+                    "act_games": 18,
+                    "act_winrate": 56,
+                    "form": [],
+                    "last_rr_change": 15,
+                    "recent_matches": [],
+                    "mmr_ok": True,
+                    "upd_ok": True,
+                }
+
+            with patch("asteria.riot_client.time.monotonic", side_effect=lambda: fake_clock[0]), patch.object(
+                rc, "_fetch_names", return_value={"p_self": ("dnnchzz", "31414")}
+            ), patch.object(rc, "_fetch_player_mmr_and_form", side_effect=fail_five_then_ok):
+                for _ in range(5):
+                    res = rc._enrich_players("m-heal", ["p_self"], "na", auth)
+                    self.assertFalse(res["p_self"]["mmr_ok"])
+                    fake_clock[0] += 30.0
+                healed = rc._enrich_players("m-heal", ["p_self"], "na", auth)
+                self.assertTrue(healed["p_self"]["mmr_ok"])
+                self.assertEqual(healed["p_self"]["current_tier"], 12)
+                self.assertEqual(healed["p_self"]["rr"], 89)
+
+            # 3. Deathmatch (FFA) skips /match-history calls and falls back to presence name
+            called_urls: list[str] = []
+
+            def fake_pd_dm(method, url, **kwargs):
+                called_urls.append(url)
+                if "/name-service/" in url:
+                    return _FakeResponse(500)
+                if "/competitiveupdates" in url:
+                    return _FakeResponse(200, {"Matches": []})
+                if "/mmr/v1/players/" in url:
+                    return _FakeResponse(200, {})
+                return _FakeResponse(200, {})
+
+            dm_match = {
+                "MatchID": "dm-no-hist-1",
+                "MapID": "/Game/Maps/Ascent/Ascent",
+                "MatchmakingData": {"QueueID": "deathmatch"},
+                "Players": [
+                    {
+                        "Subject": "p_self",
+                        "TeamID": "p_self",
+                        "CharacterID": "cc8b64c8-4b25-4ff9-6e7f-37b4da43d235",
+                        "PlayerIdentity": {"AccountLevel": 31, "Incognito": False},
+                    }
+                ],
+            }
+            all_pres = {"p_self": {"game_name": "dnnchzz", "game_tag": "31414", "competitive_tier": 12}}
+            with patch.object(rc._remote_session, "request", side_effect=fake_pd_dm), patch(
+                "asteria.riot_client.time.sleep"
+            ):
+                payload = rc._build_core_game_payload(dm_match, "p_self", "na", auth, all_pres["p_self"], all_pres)
+            self.assertFalse(any("/match-history/" in u for u in called_urls))
+            self.assertEqual(payload["lobby_players"][0]["riot_id"], "dnnchzz#31414")
+            self.assertEqual(payload["lobby_players"][0]["agent"]["name"], "Deadlock")
+
+    def test_stale_assets_cache_preserved_and_media_cache_endpoint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp)
+            # 1. Stale disk cache (>48h old) is still loaded immediately instead of discarded
+            stale_payload = {
+                "fetched_at": time.time() - 200000,
+                "version": {"riotClientVersion": "release-99.01-shipping-1-1234567"},
+                "tiers": {"tiers": []},
+                "agents": [
+                    {
+                        "uuid": "cc8b64c8-4b25-4ff9-6e7f-37b4da43d235",
+                        "displayName": "Deadlock",
+                        "role": {"displayName": "Sentinel", "displayIcon": ""},
+                        "displayIcon": "https://media.valorant-api.com/agents/cc8b64c8-4b25-4ff9-6e7f-37b4da43d235/displayicon.png",
+                    }
+                ],
+                "maps": [],
+                "seasons": [],
+            }
+            (cache_dir / "valorant_assets.json").write_text(json.dumps(stale_payload), encoding="utf-8")
+
+            assets = AssetsService(cache_dir=cache_dir)
+            with patch.object(assets, "_background_refresh_worker"):
+                assets.ensure_loaded()
+            self.assertTrue(assets.online_loaded)
+            self.assertEqual(assets.client_version, "release-99.01-shipping-1-1234567")
+            self.assertEqual(assets.get_agent("deadlock")["name"], "Deadlock")
+            # Built-in fallback includes newer/complete roster (Deadlock, Brimstone, Chamber, Hush, Miks)
+            for ag in ("Deadlock", "Brimstone", "Chamber", "Hush", "Miks", "KAY/O"):
+                self.assertTrue(assets.get_agent(ag)["icon"].startswith("https://media.valorant-api.com/"))
+
+            # 2. Media cache allowlist + disk cache hit + redirect fallback on offline
+            deadlock_url = "https://media.valorant-api.com/agents/cc8b64c8-4b25-4ff9-6e7f-37b4da43d235/displayicon.png"
+            self.assertEqual(assets.get_cached_media("https://evil.example/x.png")[2], "invalid")
+            self.assertEqual(assets.get_cached_media("http://media.valorant-api.com/x.png")[2], "invalid")
+
+            fake_png = b"\x89PNG\r\n\x1a\nFAKEPNGDATA"
+
+            class _FakeImgResp:
+                status_code = 200
+                headers = {"Content-Type": "image/png"}
+                content = fake_png
+
+            with patch.object(assets._media_session, "get", return_value=_FakeImgResp()):
+                data1, mime1, st1 = assets.get_cached_media(deadlock_url)
+            self.assertEqual(st1, "fetched")
+            self.assertEqual(mime1, "image/png")
+            self.assertEqual(data1, fake_png)
+
+            # Second request serves directly from disk cache with zero network calls
+            with patch.object(assets._media_session, "get", side_effect=AssertionError("should not fetch")):
+                data2, mime2, st2 = assets.get_cached_media(deadlock_url)
+            self.assertEqual(st2, "hit")
+            self.assertEqual(data2, fake_png)
+
+            # HTTP server /api/media serves cached PNG (200) and rejects disallowed URLs (400)
+            backend = AsteriaBackend(settings_path=cache_dir / "settings.json")
+            backend.assets = assets
+            server = AsteriaServer(backend=backend, port=0)
+            server.start()
+            try:
+                from urllib.parse import quote as url_quote
+
+                with urllib.request.urlopen(
+                    f"{server.base_url}/api/media?url={url_quote(deadlock_url, safe='')}",
+                    timeout=5,
+                ) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(resp.read(), fake_png)
+
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(
+                        f"{server.base_url}/api/media?url={url_quote('https://evil.example/a.png', safe='')}",
+                        timeout=5,
+                    )
+                self.assertEqual(ctx.exception.code, 400)
+            finally:
+                server.stop()
+
+    def test_efficient_hidden_name_disk_cache_friends_async_and_quota(self) -> None:
+        from asteria.riot_client import LockfileInfo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp)
+            assets = AssetsService(cache_dir=cache_dir)
+            henrik = HenrikClient(assets)
+            rc = RiotLocalClient(assets, henrik=henrik)
+            auth = {"access_token": "tok", "entitlement_token": "ent", "puuid": "p_self"}
+            lf = LockfileInfo("Riot Client", 1, 1234, "pwd", "https")
+
+            # 1. Local /chat/v4/friends seeds incognito friends with 0 remote API calls
+            with patch.object(
+                rc,
+                "_local_get",
+                return_value={
+                    "friends": [
+                        {"puuid": "p_friend_incog", "game_name": "SecretFriend", "game_tag": "777"}
+                    ]
+                },
+            ):
+                rc._seed_names_from_friends(lf)
+            self.assertEqual(rc._name_cache.get("p_friend_incog"), ("SecretFriend", "777"))
+
+            # 2. Persistent disk cache survives across fresh RiotLocalClient instances (0ms, 0 API calls)
+            self.assertTrue((cache_dir / "player_names.json").is_file())
+            rc2 = RiotLocalClient(assets, henrik=henrik)
+            self.assertEqual(rc2._name_cache.get("p_friend_incog"), ("SecretFriend", "777"))
+
+            # 3. Async non-blocking Henrik fallback deduplicates in-flight lookups and patches match cache
+            henrik_calls: list[str] = []
+            release_ev = threading.Event()
+
+            def slow_henrik(puuid: str, api_key: str):
+                henrik_calls.append(puuid)
+                release_ev.wait(timeout=2.0)
+                return ("RevealedPro", "001")
+
+            rc2._match_player_cache["m-async"] = {
+                "p_hid": {
+                    **extract_peak_tier(None),
+                    "name": "Jugador",
+                    "tag": "VAL",
+                    "name_ok": False,
+                    "mmr_ok": True,
+                }
+            }
+            with patch.object(henrik, "lookup_name_by_puuid", side_effect=slow_henrik):
+                t0 = time.monotonic()
+                res1 = rc2._fetch_names_henrik(["p_hid"], "key1", match_id="m-async", wait_budget=0.05)
+                dt = time.monotonic() - t0
+                self.assertLess(dt, 0.4)
+                self.assertNotIn("p_hid", res1)
+                # Duplicate call while in-flight must NOT spawn a second request
+                rc2._fetch_names_henrik(["p_hid"], "key1", match_id="m-async", wait_budget=0.02)
+                self.assertEqual(henrik_calls, ["p_hid"])
+
+                # Row reports incognito_resolving=True while background lookup is running
+                row_inflight = rc2._build_player_row(
+                    {"Subject": "p_hid", "PlayerIdentity": {"AccountLevel": 50, "Incognito": True}},
+                    "p_self",
+                    rc2._match_player_cache["m-async"],
+                    {},
+                    reveal_hidden_names=True,
+                )
+                self.assertTrue(row_inflight["incognito_resolving"])
+                self.assertFalse(row_inflight["incognito_revealed"])
+
+                # Release worker -> match cache and disk cache update automatically
+                release_ev.set()
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and "p_hid" not in rc2._name_cache:
+                    time.sleep(0.02)
+
+            self.assertEqual(rc2._name_cache.get("p_hid"), ("RevealedPro", "001"))
+            self.assertEqual(rc2._match_player_cache["m-async"]["p_hid"]["name"], "RevealedPro")
+            self.assertTrue(rc2._match_player_cache["m-async"]["p_hid"]["name_ok"])
+
+            # 4. Henrik quota & negative cache (404 miss cache, 429 rate-limit pause, 401 key block)
+            h2 = HenrikClient(assets)
+            calls_404 = 0
+
+            def fake_404(url, headers=None, timeout=None):
+                nonlocal calls_404
+                calls_404 += 1
+                return _FakeResponse(404, {})
+
+            with patch.object(h2._session, "get", side_effect=fake_404):
+                self.assertIsNone(h2.lookup_name_by_puuid_smart("p-miss", "k1"))
+                self.assertEqual(calls_404, 2)  # tried v2 + v1 once
+                self.assertTrue(h2.is_puuid_known_miss("p-miss"))
+                # Second call served from negative cache -> 0 HTTP requests
+                self.assertIsNone(h2.lookup_name_by_puuid_smart("p-miss", "k1"))
+                self.assertEqual(calls_404, 2)
+
+            calls_429 = 0
+
+            def fake_429(url, headers=None, timeout=None):
+                nonlocal calls_429
+                calls_429 += 1
+                return _FakeResponse(429, {}, headers={"Retry-After": "45"})
+
+            with patch.object(h2._session, "get", side_effect=fake_429):
+                self.assertIsNone(h2.lookup_name_by_puuid_smart("p-a", "k1"))
+                self.assertTrue(h2.is_puuid_lookup_in_cooldown("k1"))
+                self.assertIsNone(h2.lookup_name_by_puuid_smart("p-b", "k1"))
+                self.assertEqual(calls_429, 1)
+
+            h2.clear_cache()
+            calls_401 = 0
+
+            def fake_401(url, headers=None, timeout=None):
+                nonlocal calls_401
+                calls_401 += 1
+                return _FakeResponse(401, {})
+
+            with patch.object(h2._session, "get", side_effect=fake_401):
+                self.assertIsNone(h2.lookup_name_by_puuid_smart("p-a", "bad-key"))
+                self.assertTrue(h2.is_puuid_lookup_in_cooldown("bad-key"))
+                self.assertFalse(h2.is_puuid_lookup_in_cooldown("other-key"))
+                self.assertIsNone(h2.lookup_name_by_puuid_smart("p-b", "bad-key"))
+                self.assertEqual(calls_401, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

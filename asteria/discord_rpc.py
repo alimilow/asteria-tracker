@@ -7,6 +7,10 @@ strict branding asset enforcement, and clean shutdown (clear + close).
 
 from __future__ import annotations
 
+import asyncio
+import json
+import struct
+import sys
 import threading
 import time
 from typing import Any, Callable
@@ -16,10 +20,14 @@ from . import APP_NAME
 try:
     from pypresence import Presence as _PyPresence
     from pypresence.exceptions import (
+        ConnectionTimeout,
+        DiscordError,
         DiscordNotFound,
+        InvalidID,
         InvalidPipe,
         PipeClosed,
         PyPresenceException,
+        ResponseTimeout,
     )
 except ImportError:  # pragma: no cover - fallback when pypresence is not installed
     _PyPresence = None  # type: ignore[assignment]
@@ -36,6 +44,18 @@ except ImportError:  # pragma: no cover - fallback when pypresence is not instal
     class PipeClosed(PyPresenceException):  # type: ignore[no-redef]
         pass
 
+    class InvalidID(PyPresenceException):  # type: ignore[no-redef]
+        pass
+
+    class DiscordError(PyPresenceException):  # type: ignore[no-redef]
+        pass
+
+    class ConnectionTimeout(PyPresenceException):  # type: ignore[no-redef]
+        pass
+
+    class ResponseTimeout(PyPresenceException):  # type: ignore[no-redef]
+        pass
+
 
 DISCORD_CLIENT_ID = "1577875289344708839"
 DISCORD_LOGO_ASSET = "asteria_logo"
@@ -43,11 +63,108 @@ DISCORD_LARGE_TEXT = APP_NAME
 
 RPC_UPDATE_COOLDOWN_SECONDS = 15.0
 RPC_KEEPALIVE_INTERVAL_SECONDS = 45.0
-RPC_RECONNECT_INTERVAL_SECONDS = 15.0
+RPC_RECONNECT_INTERVAL_SECONDS = 6.0
 RPC_FAST_RECONNECT_SECONDS = 3.0
 RPC_BACKGROUND_POLL_INTERVAL_SECONDS = 12.0
 RPC_VALORANT_POLL_INTERVAL_SECONDS = 5.0
 RPC_OFFLINE_GRACE_POLLS = 3
+
+
+def discover_windows_discord_pipes(pipe: int | None = None) -> list[str]:
+    """Return candidate Windows Discord IPC named pipes (0..9 or explicit slot).
+
+    Avoids pypresence's broken `os.path.exists(\\\\?\\pipe\\...)` / read-only `open()`
+    probe on Python 3.12+ Windows, which always returns False / EINVAL.
+    """
+    if pipe is not None:
+        return [rf"\\.\pipe\discord-ipc-{pipe}"]
+    return [rf"\\.\pipe\discord-ipc-{idx}" for idx in range(10)]
+
+
+if _PyPresence is not None:
+
+    class _AsteriaPresence(_PyPresence):
+        """Windows-safe pypresence Presence subclass with multi-pipe probing and timed handshakes."""
+
+        def __init__(self, client_id: str, **kwargs: Any) -> None:
+            if sys.platform == "win32" and kwargs.get("loop") is None:
+                kwargs["loop"] = asyncio.ProactorEventLoop()
+            super().__init__(client_id, **kwargs)
+            self._connected_ipc_path: str = ""
+
+        def _cleanup_partial_transport(self) -> None:
+            writer = getattr(self, "sock_writer", None)
+            if writer is not None:
+                try:
+                    writer.close()
+                except Exception:
+                    pass
+            self.sock_writer = None
+            self.sock_reader = None
+
+        async def handshake(self) -> None:
+            if sys.platform != "win32":
+                await super().handshake()
+                return
+
+            last_err: Exception | None = None
+            for ipc_path in discover_windows_discord_pipes(self.pipe):
+                try:
+                    await self.create_reader_writer(ipc_path)
+                except (
+                    InvalidPipe,
+                    ConnectionTimeout,
+                    FileNotFoundError,
+                    OSError,
+                    asyncio.TimeoutError,
+                ) as exc:
+                    self._cleanup_partial_transport()
+                    last_err = exc
+                    continue
+
+                try:
+                    self.send_data(0, {"v": 1, "client_id": self.client_id})
+                    preamble = await asyncio.wait_for(
+                        self.sock_reader.readexactly(8),
+                        self.response_timeout,
+                    )
+                    _, length = struct.unpack("<ii", preamble)
+                    if length <= 0 or length > 1_048_576:
+                        raise InvalidPipe
+                    raw = await asyncio.wait_for(
+                        self.sock_reader.readexactly(length),
+                        self.response_timeout,
+                    )
+                    data = json.loads(raw.decode("utf-8"))
+                    if "code" in data:
+                        self._cleanup_partial_transport()
+                        if data.get("message") == "Invalid Client ID":
+                            raise InvalidID
+                        raise DiscordError(data["code"], data.get("message", "Discord IPC error"))
+                    if self._events_on:
+                        self.sock_reader.feed_data = self.on_event
+                    self._connected_ipc_path = ipc_path
+                    return
+                except (InvalidID, DiscordError):
+                    raise
+                except (
+                    InvalidPipe,
+                    PipeClosed,
+                    ResponseTimeout,
+                    ConnectionError,
+                    OSError,
+                    ValueError,
+                    struct.error,
+                    asyncio.IncompleteReadError,
+                    asyncio.TimeoutError,
+                ) as exc:
+                    self._cleanup_partial_transport()
+                    last_err = exc
+                    continue
+
+            raise DiscordNotFound()
+else:
+    _AsteriaPresence = None  # type: ignore[assignment]
 
 _RPC_MODE_NAMES: dict[str, str] = {
     "competitive": "Competitive",
@@ -561,9 +678,9 @@ class DiscordRPCManager:
     def _create_presence_client(self) -> Any:
         if self._presence_factory is not None:
             return self._presence_factory(self.client_id)
-        if _PyPresence is None:
-            raise DiscordNotFound("pypresence is not installed")
-        return _PyPresence(
+        if _AsteriaPresence is None:
+            raise DiscordNotFound()
+        return _AsteriaPresence(
             self.client_id,
             connection_timeout=5,
             response_timeout=5,
@@ -578,6 +695,12 @@ class DiscordRPCManager:
         except Exception:
             pass
         finally:
+            writer = getattr(rpc, "sock_writer", None)
+            if writer is not None:
+                try:
+                    writer.close()
+                except Exception:
+                    pass
             loop = getattr(rpc, "loop", None)
             if loop is not None and not getattr(loop, "is_closed", lambda: True)():
                 try:

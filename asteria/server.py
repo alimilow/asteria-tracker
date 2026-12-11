@@ -179,6 +179,8 @@ class AsteriaBackend:
     def start_background_services(self, *, start_tray: bool = True) -> None:
         """Start optional background integrations (System Tray, Discord RPC, In-Game Overlay, and Auto-Updater)."""
         settings = load_settings(self.settings_path)
+        self.assets.ensure_loaded()
+        self.assets.start_media_prefetch()
         if start_tray:
             self.background.start()
         if settings.get("discord_rpc_enabled", False):
@@ -412,7 +414,10 @@ class AsteriaBackend:
     def refresh_caches(self) -> dict[str, Any]:
         self.riot.clear_runtime_cache()
         self.henrik.clear_cache()
-        self.assets.ensure_loaded(force_refresh=True)
+        if self.assets.online_loaded:
+            self.assets.refresh_async()
+        else:
+            self.assets.ensure_loaded(force_refresh=True)
         return {"ok": True}
 
 
@@ -529,6 +534,24 @@ class AsteriaServer:
                     elif path == "/api/overlay/snapshot":
                         prev_flag = (qs.get("preview") or ["0"])[0] in ("1", "true", "yes")
                         self._send_json(backend.get_overlay_snapshot(preview_override=prev_flag))
+                    elif path == "/api/media":
+                        media_url = (qs.get("url") or [""])[0]
+                        data, mime, status = backend.assets.get_cached_media(media_url)
+                        if status == "invalid":
+                            self._send_json({"error": "URL de recurso no permitida"}, HTTPStatus.BAD_REQUEST)
+                        elif data is not None:
+                            self.send_response(HTTPStatus.OK)
+                            self.send_header("Content-Type", mime or "image/png")
+                            self.send_header("Cache-Control", "public, max-age=604800")
+                            self.send_header("Content-Length", str(len(data)))
+                            self.end_headers()
+                            self.wfile.write(data)
+                        else:
+                            self.send_response(HTTPStatus.FOUND)
+                            self.send_header("Location", media_url)
+                            self.send_header("Cache-Control", "no-store")
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
                     elif not path.startswith("/api/"):
                         self._serve_static(path)
                     else:

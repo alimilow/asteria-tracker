@@ -12,7 +12,7 @@ import os
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -442,7 +442,17 @@ class RiotLocalClient:
         self._last_version_refresh: float | None = None
         self._round_tracker = RoundTimelineTracker()
         self._match_player_cache: dict[str, dict[str, dict[str, Any]]] = {}
+        self._player_mmr_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._name_cache: dict[str, tuple[str, str]] = {}
+        self._incog_inflight: dict[str, threading.Event] = {}
+        self._incog_sem = threading.Semaphore(3)
+        self._friends_synced_at: float = 0.0
+        self._active_lockfile: LockfileInfo | None = None
+        self._pd_backoff_until: float = 0.0
+        assets_cache_base = getattr(assets, "_cache_path", None)
+        cache_root = assets_cache_base.parent if isinstance(assets_cache_base, Path) else (get_app_data_dir() / "cache")
+        self._name_disk_cache_path = cache_root / "player_names.json"
+        self._load_name_disk_cache()
         self._match_disk_cache_dir = get_app_data_dir() / "cache" / "matches"
         self._match_disk_cache_dir.mkdir(parents=True, exist_ok=True)
         # Local loopback HTTPS uses a self-signed cert managed by Riot Client
@@ -455,6 +465,46 @@ class RiotLocalClient:
         self._remote_session.mount("https://", adapter)
         self._remote_session.mount("http://", adapter)
 
+    def _load_name_disk_cache(self) -> None:
+        """Load persisted PUUID -> (GameName, TagLine) pairs so repeat & incognito players resolve in 0ms."""
+        path = self._name_disk_cache_path
+        if not path.is_file():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return
+            now = time.time()
+            max_age = 7 * 86400.0
+            loaded: dict[str, tuple[str, str]] = {}
+            for puuid, val in raw.items():
+                if not isinstance(puuid, str) or not puuid:
+                    continue
+                if isinstance(val, list) and len(val) >= 2:
+                    gname = str(val[0] or "").strip()
+                    gtag = str(val[1] or "VAL").strip() or "VAL"
+                    ts = float(val[2]) if len(val) >= 3 and isinstance(val[2], (int, float)) else now
+                    if gname and gname != "Jugador" and (now - ts) <= max_age:
+                        loaded[puuid] = (gname, gtag)
+            if loaded:
+                with self._lock:
+                    self._name_cache.update(loaded)
+        except Exception:
+            pass
+
+    def _save_name_disk_cache_locked(self) -> None:
+        """Persist resolved Riot IDs atomically (caller holds `self._lock`)."""
+        try:
+            self._name_disk_cache_path.parent.mkdir(parents=True, exist_ok=True)
+            now = int(time.time())
+            items = list(self._name_cache.items())[-4000:]
+            payload = {p: [n, t, now] for p, (n, t) in items if n and n != "Jugador"}
+            tmp = self._name_disk_cache_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self._name_disk_cache_path)
+        except Exception:
+            pass
+
     def clear_match_cache(self) -> None:
         """Clear per-match player cache while preserving resolved Riot ID names."""
         with self._lock:
@@ -465,7 +515,9 @@ class RiotLocalClient:
     def clear_runtime_cache(self) -> None:
         with self._lock:
             self._match_player_cache.clear()
-            self._name_cache.clear()
+            self._player_mmr_cache.clear()
+            self._pd_backoff_until = 0.0
+            self._friends_synced_at = 0.0
         with self._live_fetch_lock:
             self._last_live_cache = (0.0, None)
 
@@ -609,6 +661,116 @@ class RiotLocalClient:
                     own_presence = parsed
         return own_presence, by_puuid
 
+    def _get_local_self_identity(self, lockfile: LockfileInfo, self_puuid: str) -> tuple[str, str] | None:
+        """Read the local player's own Riot ID directly from Riot Client loopback APIs (zero remote calls)."""
+        if not self_puuid:
+            return None
+        with self._lock:
+            cached = self._name_cache.get(self_puuid)
+            if cached is not None:
+                return cached
+
+        for ep, name_key, tag_key in (
+            ("/player-account/aliases/v1/active", "game_name", "tag_line"),
+            ("/chat/v1/session", "game_name", "game_tag"),
+        ):
+            data = self._local_get(lockfile, ep, timeout=1.5)
+            if isinstance(data, dict):
+                gname = str(data.get(name_key) or "").strip()
+                gtag = str(data.get(tag_key) or "").strip()
+                if gname:
+                    pair = (gname, gtag or "VAL")
+                    self._merge_name_cache({self_puuid: pair}, {})
+                    return pair
+        return None
+
+    def _seed_names_from_presences(self, all_presences: dict[str, dict[str, Any]]) -> None:
+        """Seed the in-memory Riot ID cache from already-fetched local chat presences."""
+        if not all_presences:
+            return
+        seeded: dict[str, tuple[str, str]] = {}
+        for pid, pres in all_presences.items():
+            if not pid or not isinstance(pres, dict):
+                continue
+            gname = str(pres.get("game_name") or "").strip()
+            gtag = str(pres.get("game_tag") or "").strip()
+            if gname:
+                seeded[pid] = (gname, gtag or "VAL")
+        if seeded:
+            self._merge_name_cache(seeded, {})
+
+    def _seed_names_from_friends(self, lockfile: LockfileInfo) -> None:
+        """Read-only local Riot Client friends list seeding (0 remote calls, refreshed every 5 min)."""
+        now = time.monotonic()
+        with self._lock:
+            if self._friends_synced_at > 0.0 and (now - self._friends_synced_at) < 300.0:
+                return
+            self._friends_synced_at = now
+        data = self._local_get(lockfile, "/chat/v4/friends", timeout=1.5)
+        friends = (data or {}).get("friends") if isinstance(data, dict) else None
+        if not isinstance(friends, list):
+            return
+        seeded: dict[str, tuple[str, str]] = {}
+        for fr in friends:
+            if not isinstance(fr, dict):
+                continue
+            pid = str(fr.get("puuid") or "").strip()
+            gname = str(fr.get("game_name") or "").strip()
+            gtag = str(fr.get("game_tag") or "").strip()
+            if pid and gname:
+                seeded[pid] = (gname, gtag or "VAL")
+        if seeded:
+            self._merge_name_cache(seeded, {})
+
+    def _remember_player_mmr(self, puuid: str, mmr: dict[str, Any], now: float | None = None) -> None:
+        if not puuid or not isinstance(mmr, dict) or not mmr.get("mmr_ok"):
+            return
+        ts = time.monotonic() if now is None else now
+        clean = {
+            k: v
+            for k, v in mmr.items()
+            if k not in ("name", "tag", "name_ok", "retry_count", "retry_after", "mmr_retry_count", "mmr_retry_after", "name_retry_count", "name_retry_after", "fetched_at")
+        }
+        with self._lock:
+            self._player_mmr_cache[puuid] = (ts, clean)
+            while len(self._player_mmr_cache) > 120:
+                oldest = next(iter(self._player_mmr_cache))
+                self._player_mmr_cache.pop(oldest, None)
+
+    def _get_recent_player_mmr(self, puuid: str, now: float, max_age: float = 600.0) -> dict[str, Any] | None:
+        with self._lock:
+            item = self._player_mmr_cache.get(puuid)
+            if not item:
+                return None
+            saved_at, data = item
+            if (now - saved_at) > max_age:
+                return None
+            return dict(data)
+
+    def _glz_get_with_retry(self, url: str, auth: dict[str, str], timeout: float = 4.5) -> requests.Response | None:
+        """Issue a read-only Riot GLZ GET request with 401 token refresh and 429/5xx single retry."""
+        for attempt in range(2):
+            try:
+                res = self._remote_session.get(url, headers=self._riot_headers(auth), timeout=timeout)
+            except Exception:
+                if attempt == 0:
+                    time.sleep(0.25)
+                    continue
+                return None
+            status = int(getattr(res, "status_code", 0) or 0)
+            if status == 401 and attempt == 0:
+                lf = self._active_lockfile or self.read_lockfile()
+                if lf is not None:
+                    fresh = self.get_local_auth(lf)
+                    if fresh:
+                        auth.update(fresh)
+                        continue
+            if status in (429, 500, 502, 503, 504) and attempt == 0:
+                time.sleep(0.35)
+                continue
+            return res
+        return None
+
     def _pd_request_with_retry(
         self,
         method: str,
@@ -619,9 +781,14 @@ class RiotLocalClient:
         timeout: float = 6.0,
         retries: int = 2,
     ) -> tuple[int, Any]:
-        """Issue a read-only Riot PD request with 429/5xx backoff and client-version refresh."""
+        """Issue a read-only Riot PD request with shared 429 backoff, 401 refresh, and client-version refresh."""
         last_status = 0
         for attempt in range(retries + 1):
+            with self._lock:
+                backoff_rem = self._pd_backoff_until - time.monotonic()
+            if backoff_rem > 0.0:
+                time.sleep(min(2.5, backoff_rem))
+
             headers = self._riot_headers(auth)
             try:
                 res = self._remote_session.request(
@@ -646,18 +813,28 @@ class RiotLocalClient:
                 except Exception:
                     return 200, None
 
+            if last_status == 401 and attempt < retries:
+                lf = self._active_lockfile or self.read_lockfile()
+                if lf is not None:
+                    fresh = self.get_local_auth(lf)
+                    if fresh:
+                        auth.update(fresh)
+                        continue
+
             if last_status == 429 and attempt < retries:
                 raw_ra = ""
                 try:
                     raw_ra = str((res.headers or {}).get("Retry-After") or "").strip()
                 except Exception:
                     raw_ra = ""
-                wait_s = 0.55 * (attempt + 1)
+                wait_s = 0.6 * (attempt + 1)
                 if raw_ra:
                     try:
-                        wait_s = max(0.35, min(2.0, float(raw_ra)))
+                        wait_s = max(0.35, min(4.0, float(raw_ra)))
                     except ValueError:
                         pass
+                with self._lock:
+                    self._pd_backoff_until = max(self._pd_backoff_until, time.monotonic() + wait_s)
                 time.sleep(wait_s)
                 continue
 
@@ -689,11 +866,17 @@ class RiotLocalClient:
 
     def _merge_name_cache(self, fetched: dict[str, tuple[str, str]], out: dict[str, tuple[str, str]]) -> dict[str, tuple[str, str]]:
         if fetched:
+            changed = False
             with self._lock:
-                self._name_cache.update(fetched)
-                while len(self._name_cache) > 500:
+                for k, v in fetched.items():
+                    if k and v[0] and v[0] != "Jugador" and self._name_cache.get(k) != v:
+                        self._name_cache[k] = v
+                        changed = True
+                while len(self._name_cache) > 4000:
                     oldest = next(iter(self._name_cache))
                     self._name_cache.pop(oldest, None)
+                if changed:
+                    self._save_name_disk_cache_locked()
             out.update(fetched)
         return out
 
@@ -727,41 +910,127 @@ class RiotLocalClient:
 
         return self._merge_name_cache(fetched, out)
 
-    def _fetch_names_henrik(self, puuids: list[str], henrik_api_key: str) -> dict[str, tuple[str, str]]:
-        """Fallback to HenrikDev by-puuid account lookup when Riot blanks Incognito names."""
+    def _fetch_names_henrik(
+        self,
+        puuids: list[str],
+        henrik_api_key: str,
+        *,
+        match_id: str = "",
+        wait_budget: float = 0.65,
+    ) -> dict[str, tuple[str, str]]:
+        """Non-blocking, deduplicated, quota-aware HenrikDev fallback for Incognito names.
+
+        Waits at most `wait_budget` seconds for fast hits so healthy networks reveal hidden
+        names on the first paint, while slow/unreachable networks return immediately and
+        finish asynchronously in daemon threads without stalling `/api/live`.
+        """
         out, missing = self._split_cached_names(puuids)
         clean_key = str(henrik_api_key or "").strip()
         if not missing or self._henrik is None or not clean_key:
             return out
+        if hasattr(self._henrik, "is_puuid_lookup_in_cooldown") and self._henrik.is_puuid_lookup_in_cooldown(clean_key):
+            return out
 
-        fetched: dict[str, tuple[str, str]] = {}
-        for p in missing[:6]:
+        lookup_fn = (
+            self._henrik.lookup_name_by_puuid_smart
+            if hasattr(self._henrik, "lookup_name_by_puuid_smart")
+            else self._henrik.lookup_name_by_puuid
+        )
+
+        # Filter out known 404 misses and cap to 8 per match to protect Basic Key 30 req/min quota
+        targets: list[str] = []
+        for p in missing:
+            if hasattr(self._henrik, "is_puuid_known_miss") and self._henrik.is_puuid_known_miss(p):
+                continue
+            targets.append(p)
+            if len(targets) >= 8:
+                break
+        if not targets:
+            return out
+
+        wait_events: list[tuple[str, threading.Event]] = []
+        to_spawn: list[tuple[str, threading.Event]] = []
+        with self._lock:
+            for p in targets:
+                existing_ev = self._incog_inflight.get(p)
+                if existing_ev is not None:
+                    wait_events.append((p, existing_ev))
+                else:
+                    ev = threading.Event()
+                    self._incog_inflight[p] = ev
+                    wait_events.append((p, ev))
+                    to_spawn.append((p, ev))
+
+        def _worker(target_puuid: str, done_ev: threading.Event) -> None:
+            pair: tuple[str, str] | None = None
             try:
-                pair = self._henrik.lookup_name_by_puuid(p, clean_key)
+                with self._incog_sem:
+                    if hasattr(self._henrik, "is_puuid_lookup_in_cooldown") and self._henrik.is_puuid_lookup_in_cooldown(clean_key):
+                        return
+                    pair = lookup_fn(target_puuid, clean_key)
+                if pair:
+                    self._merge_name_cache({target_puuid: pair}, {})
+                    if match_id:
+                        with self._lock:
+                            bucket = self._match_player_cache.get(match_id)
+                            if isinstance(bucket, dict) and target_puuid in bucket:
+                                bucket[target_puuid]["name"] = pair[0]
+                                bucket[target_puuid]["tag"] = pair[1]
+                                bucket[target_puuid]["name_ok"] = True
+                                bucket[target_puuid]["name_retry_count"] = 0
+                                bucket[target_puuid]["name_retry_after"] = 0.0
+                        with self._live_fetch_lock:
+                            self._last_live_cache = (0.0, None)
             except Exception:
-                pair = None
-            if pair:
-                fetched[p] = pair
-        return self._merge_name_cache(fetched, out)
+                pass
+            finally:
+                with self._lock:
+                    if self._incog_inflight.get(target_puuid) is done_ev:
+                        self._incog_inflight.pop(target_puuid, None)
+                done_ev.set()
+
+        for p, ev in to_spawn:
+            threading.Thread(
+                target=_worker,
+                args=(p, ev),
+                daemon=True,
+                name=f"AsteriaIncog-{p[:8]}",
+            ).start()
+
+        deadline = time.monotonic() + max(0.0, float(wait_budget))
+        for _, ev in wait_events:
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                break
+            ev.wait(timeout=rem)
+
+        with self._lock:
+            for p in targets:
+                cached = self._name_cache.get(p)
+                if cached is not None:
+                    out[p] = cached
+        return out
 
     def _fetch_player_mmr_and_form(
         self,
         shard: str,
         auth: dict[str, str],
         puuid: str,
+        *,
+        fetch_history_for_parties: bool = True,
     ) -> dict[str, Any]:
         mmr_status, mmr_raw = self._pd_request_with_retry(
             "GET",
             f"https://pd.{shard}.a.pvp.net/mmr/v1/players/{puuid}",
             auth,
-            timeout=6.0,
+            timeout=5.0,
             retries=2,
         )
         upd_status, upd_raw = self._pd_request_with_retry(
             "GET",
             f"https://pd.{shard}.a.pvp.net/mmr/v1/players/{puuid}/competitiveupdates?startIndex=0&endIndex=6&queue=competitive",
             auth,
-            timeout=6.0,
+            timeout=5.0,
             retries=2,
         )
 
@@ -810,12 +1079,12 @@ class RiotLocalClient:
                 extracted["rr"] = m_rr
                 extracted["peak_tier"] = max(extracted["peak_tier"], m_tier)
 
-        if upd_status == 200 and not recent_matches:
+        if fetch_history_for_parties and upd_status == 200 and not recent_matches:
             hist_status, hist_raw = self._pd_request_with_retry(
                 "GET",
                 f"https://pd.{shard}.a.pvp.net/match-history/v1/history/{puuid}?startIndex=0&endIndex=5",
                 auth,
-                timeout=4.0,
+                timeout=3.5,
                 retries=0,
             )
             if hist_status == 200 and isinstance(hist_raw, dict):
@@ -938,6 +1207,7 @@ class RiotLocalClient:
         lockfile = self.read_lockfile()
         if not lockfile:
             return None
+        self._active_lockfile = lockfile
 
         sessions = self._local_get(lockfile, "/product-session/v1/external-sessions", timeout=2.0)
         if isinstance(sessions, dict) and sessions and not has_active_valorant_session(sessions):
@@ -952,6 +1222,10 @@ class RiotLocalClient:
         own_pres, all_presences = self._get_presences(lockfile, puuid)
         if not has_active_valorant_session(sessions) and not own_pres:
             return None
+
+        self._seed_names_from_presences(all_presences)
+        self._seed_names_from_friends(lockfile)
+        self._get_local_self_identity(lockfile, puuid)
 
         reveal_hidden = bool(settings.get("reveal_hidden_names", True))
         henrik_api_key = str(settings.get("henrik_api_key") or "").strip()
@@ -982,20 +1256,20 @@ class RiotLocalClient:
                 party_tier_hints[subj] = ct
 
         try:
-            cg_player = self._remote_session.get(
+            cg_player = self._glz_get_with_retry(
                 f"{glz_base}/core-game/v1/players/{puuid}",
-                headers=headers,
-                timeout=4,
+                auth,
+                timeout=4.0,
             )
-            if cg_player.status_code == 200:
+            if cg_player is not None and cg_player.status_code == 200:
                 match_id = str(cg_player.json().get("MatchID") or "")
                 if match_id:
-                    cg_match = self._remote_session.get(
+                    cg_match = self._glz_get_with_retry(
                         f"{glz_base}/core-game/v1/matches/{match_id}",
-                        headers=headers,
-                        timeout=5,
+                        auth,
+                        timeout=5.0,
                     )
-                    if cg_match.status_code == 200:
+                    if cg_match is not None and cg_match.status_code == 200:
                         return self._build_core_game_payload(
                             cg_match.json(),
                             puuid,
@@ -1012,20 +1286,20 @@ class RiotLocalClient:
             pass
 
         try:
-            pg_player = self._remote_session.get(
+            pg_player = self._glz_get_with_retry(
                 f"{glz_base}/pregame/v1/players/{puuid}",
-                headers=headers,
-                timeout=4,
+                auth,
+                timeout=4.0,
             )
-            if pg_player.status_code == 200:
+            if pg_player is not None and pg_player.status_code == 200:
                 match_id = str(pg_player.json().get("MatchID") or "")
                 if match_id:
-                    pg_match = self._remote_session.get(
+                    pg_match = self._glz_get_with_retry(
                         f"{glz_base}/pregame/v1/matches/{match_id}",
-                        headers=headers,
-                        timeout=5,
+                        auth,
+                        timeout=5.0,
                     )
-                    if pg_match.status_code == 200:
+                    if pg_match is not None and pg_match.status_code == 200:
                         return self._build_pregame_payload(
                             pg_match.json(),
                             puuid,
@@ -1083,6 +1357,14 @@ class RiotLocalClient:
             and str(p.get("Subject") or "") != self_puuid
         }
 
+    @staticmethod
+    def _retry_backoff_seconds(attempt_num: int) -> float:
+        if attempt_num <= 3:
+            return 4.5
+        if attempt_num <= 6:
+            return 10.0
+        return 25.0
+
     def _enrich_players(
         self,
         match_id: str,
@@ -1093,8 +1375,13 @@ class RiotLocalClient:
         incognito_puuids: set[str] | None = None,
         reveal_hidden_names: bool = False,
         henrik_api_key: str = "",
+        self_puuid: str = "",
+        fetch_history_for_parties: bool = True,
+        time_budget_sec: float = 6.5,
     ) -> dict[str, dict[str, Any]]:
         ordered_puuids = [p for p in dict.fromkeys(puuids) if p]
+        if self_puuid and self_puuid in ordered_puuids:
+            ordered_puuids = [self_puuid] + [p for p in ordered_puuids if p != self_puuid]
         incog_set = set(incognito_puuids or ())
         can_reveal_henrik = bool(reveal_hidden_names and str(henrik_api_key or "").strip() and self._henrik is not None)
         match_lock = self._get_match_lock(match_id)
@@ -1103,8 +1390,6 @@ class RiotLocalClient:
             now = time.monotonic()
             is_party = match_id.startswith("party:")
             party_ttl = 120.0
-            max_retries = 5
-            retry_cooldown = 4.5
 
             with self._lock:
                 cached = self._match_player_cache.setdefault(match_id, {})
@@ -1116,17 +1401,17 @@ class RiotLocalClient:
                         need_mmr.append(p)
                         need_names.append(p)
                         continue
-                    retries = int(entry.get("retry_count", 0) or 0)
-                    can_retry = retries < max_retries and now >= float(entry.get("retry_after", 0.0) or 0.0)
+                    mmr_retry_after = float(entry.get("mmr_retry_after", entry.get("retry_after", 0.0)) or 0.0)
+                    name_retry_after = float(entry.get("name_retry_after", entry.get("retry_after", 0.0)) or 0.0)
                     expired_party = is_party and (now - float(entry.get("fetched_at", 0.0) or 0.0) > party_ttl)
-                    if (entry.get("mmr_ok") is False and can_retry) or expired_party:
+                    if (entry.get("mmr_ok") is False and now >= mmr_retry_after) or expired_party:
                         need_mmr.append(p)
                     incog_needs_lookup = (
                         p in incog_set
                         and can_reveal_henrik
                         and str(entry.get("name") or "Jugador") == "Jugador"
                     )
-                    if (entry.get("name_ok") is False or incog_needs_lookup) and can_retry:
+                    if (entry.get("name_ok") is False or incog_needs_lookup) and now >= name_retry_after:
                         need_names.append(p)
 
                 if not need_mmr and not need_names:
@@ -1134,16 +1419,54 @@ class RiotLocalClient:
 
             names = self._fetch_names(shard, auth, need_names) if need_names else {}
             unresolved_incog = [p for p in need_names if p not in names and p in incog_set]
+            henrik_attempted = False
             if unresolved_incog and can_reveal_henrik:
-                names.update(self._fetch_names_henrik(unresolved_incog, henrik_api_key))
+                henrik_attempted = True
+                names.update(
+                    self._fetch_names_henrik(
+                        unresolved_incog,
+                        henrik_api_key,
+                        match_id=match_id,
+                    )
+                )
+            henrik_in_cooldown = bool(
+                henrik_attempted
+                and self._henrik is not None
+                and hasattr(self._henrik, "is_puuid_lookup_in_cooldown")
+                and self._henrik.is_puuid_lookup_in_cooldown(henrik_api_key)
+            )
 
             mmr_results: dict[str, dict[str, Any]] = {}
+            mmr_deferred: set[str] = set()
             if need_mmr:
-                with ThreadPoolExecutor(max_workers=3) as pool:
-                    futures = {p: pool.submit(self._fetch_player_mmr_and_form, shard, auth, p) for p in need_mmr}
+                pool = ThreadPoolExecutor(max_workers=min(4, len(need_mmr)))
+                try:
+                    if fetch_history_for_parties:
+                        futures = {
+                            p: pool.submit(self._fetch_player_mmr_and_form, shard, auth, p)
+                            for p in need_mmr
+                        }
+                    else:
+                        futures = {
+                            p: pool.submit(
+                                self._fetch_player_mmr_and_form,
+                                shard,
+                                auth,
+                                p,
+                                fetch_history_for_parties=False,
+                            )
+                            for p in need_mmr
+                        }
+                    _, pending_futs = futures_wait(
+                        futures.values(),
+                        timeout=max(0.5, float(time_budget_sec)),
+                    )
                     for p, fut in futures.items():
+                        if fut in pending_futs:
+                            mmr_deferred.add(p)
+                            continue
                         try:
-                            mmr_results[p] = fut.result(timeout=18)
+                            mmr_results[p] = fut.result(timeout=0.05)
                         except Exception:
                             mmr_results[p] = {
                                 **extract_peak_tier(None),
@@ -1153,6 +1476,8 @@ class RiotLocalClient:
                                 "mmr_ok": False,
                                 "upd_ok": False,
                             }
+                finally:
+                    pool.shutdown(wait=False, cancel_futures=True)
 
             with self._lock:
                 while len(self._match_player_cache) > 4:
@@ -1168,11 +1493,26 @@ class RiotLocalClient:
 
                 bucket = self._match_player_cache.setdefault(match_id, {})
                 done_at = time.monotonic()
-                meta_keys = ("name", "tag", "name_ok", "retry_count", "retry_after", "fetched_at")
+                meta_keys = (
+                    "name",
+                    "tag",
+                    "name_ok",
+                    "retry_count",
+                    "retry_after",
+                    "mmr_retry_count",
+                    "mmr_retry_after",
+                    "name_retry_count",
+                    "name_retry_after",
+                    "fetched_at",
+                )
                 for p in set(need_names) | set(need_mmr):
                     prev = bucket.get(p) or {}
+                    cached_global_name = self._name_cache.get(p)
                     if p in names:
                         gname, gtag = names[p]
+                        name_ok = True
+                    elif cached_global_name is not None and cached_global_name[0] and cached_global_name[0] != "Jugador":
+                        gname, gtag = cached_global_name
                         name_ok = True
                     elif prev.get("name_ok") is True and prev.get("name") and str(prev.get("name")) != "Jugador":
                         gname = str(prev["name"])
@@ -1187,8 +1527,15 @@ class RiotLocalClient:
                         gtag = str(prev.get("tag") or "VAL")
                         name_ok = False
 
-                    new_mmr = mmr_results.get(p)
-                    if new_mmr is not None:
+                    if p in mmr_results:
+                        new_mmr = mmr_results[p]
+                        if new_mmr.get("mmr_ok"):
+                            self._remember_player_mmr(p, new_mmr, done_at)
+                        fallback_mmr = (
+                            self._get_recent_player_mmr(p, done_at)
+                            if (not new_mmr.get("mmr_ok") and int(new_mmr.get("current_tier", 0) or 0) == 0)
+                            else None
+                        )
                         preserve_prev_rank = (
                             not new_mmr.get("mmr_ok")
                             and int(new_mmr.get("current_tier", 0) or 0) == 0
@@ -1198,19 +1545,67 @@ class RiotLocalClient:
                             merged_mmr = {k: v for k, v in prev.items() if k not in meta_keys}
                             merged_mmr["mmr_ok"] = False
                             merged_mmr["upd_ok"] = bool(new_mmr.get("upd_ok", False))
+                        elif fallback_mmr is not None:
+                            merged_mmr = dict(fallback_mmr)
+                            merged_mmr["mmr_ok"] = False
+                            merged_mmr["upd_ok"] = bool(new_mmr.get("upd_ok", False))
                         else:
                             merged_mmr = dict(new_mmr)
                         mmr_ok = bool(new_mmr.get("mmr_ok", True))
+                    elif p in mmr_deferred:
+                        fallback_mmr = self._get_recent_player_mmr(p, done_at)
+                        if prev:
+                            merged_mmr = {k: v for k, v in prev.items() if k not in meta_keys}
+                        elif fallback_mmr is not None:
+                            merged_mmr = dict(fallback_mmr)
+                        else:
+                            merged_mmr = {
+                                **extract_peak_tier(None),
+                                "form": [],
+                                "last_rr_change": 0,
+                                "recent_matches": [],
+                                "upd_ok": False,
+                            }
+                        merged_mmr["mmr_ok"] = False
+                        mmr_ok = False
                     else:
                         merged_mmr = {k: v for k, v in prev.items() if k not in meta_keys}
                         mmr_ok = bool(prev.get("mmr_ok", True))
 
-                    if not mmr_ok or not name_ok:
-                        retry_count = int(prev.get("retry_count", 0) or 0) + 1
-                        retry_after = done_at + retry_cooldown
+                    if p in mmr_deferred:
+                        # Budget-deferred players should be picked up immediately on the next poll
+                        mmr_retry_count = int(prev.get("mmr_retry_count", prev.get("retry_count", 0)) or 0)
+                        mmr_retry_after = done_at
+                    elif not mmr_ok:
+                        mmr_retry_count = int(prev.get("mmr_retry_count", prev.get("retry_count", 0)) or 0) + 1
+                        mmr_retry_after = done_at + self._retry_backoff_seconds(mmr_retry_count)
                     else:
-                        retry_count = 0
-                        retry_after = 0.0
+                        mmr_retry_count = 0
+                        mmr_retry_after = 0.0
+
+                    if not name_ok:
+                        name_retry_count = int(prev.get("name_retry_count", 0) or 0) + 1
+                        if p in incog_set and p in self._incog_inflight:
+                            name_retry_after = done_at + 1.5
+                        elif p in incog_set and (
+                            henrik_in_cooldown
+                            or (
+                                self._henrik is not None
+                                and hasattr(self._henrik, "is_puuid_known_miss")
+                                and self._henrik.is_puuid_known_miss(p)
+                            )
+                        ):
+                            cd_rem = (
+                                self._henrik.puuid_cooldown_remaining(henrik_api_key)
+                                if (self._henrik is not None and hasattr(self._henrik, "puuid_cooldown_remaining"))
+                                else 30.0
+                            )
+                            name_retry_after = done_at + max(30.0, cd_rem)
+                        else:
+                            name_retry_after = done_at + self._retry_backoff_seconds(name_retry_count)
+                    else:
+                        name_retry_count = 0
+                        name_retry_after = 0.0
 
                     bucket[p] = {
                         **merged_mmr,
@@ -1218,8 +1613,12 @@ class RiotLocalClient:
                         "tag": gtag,
                         "name_ok": name_ok,
                         "mmr_ok": mmr_ok,
-                        "retry_count": retry_count,
-                        "retry_after": retry_after,
+                        "retry_count": mmr_retry_count,
+                        "retry_after": mmr_retry_after,
+                        "mmr_retry_count": mmr_retry_count,
+                        "mmr_retry_after": mmr_retry_after,
+                        "name_retry_count": name_retry_count,
+                        "name_retry_after": name_retry_after,
                         "fetched_at": done_at,
                     }
                 return {k: dict(v) for k, v in bucket.items()}
@@ -1463,6 +1862,9 @@ class RiotLocalClient:
         card_id = str(identity.get("PlayerCardID") or raw_player.get("PlayerCardID") or "").strip()
         player_card = f"https://media.valorant-api.com/playercards/{card_id}/displayicon.png" if card_id else ""
 
+        with self._lock:
+            incog_resolving = bool(incognito and not is_revealed and reveal_hidden_names and puuid in self._incog_inflight)
+
         return {
             "puuid": puuid,
             "name": name,
@@ -1471,6 +1873,7 @@ class RiotLocalClient:
             "is_self": puuid == self_puuid,
             "incognito": incognito,
             "incognito_revealed": is_revealed,
+            "incognito_resolving": incog_resolving,
             "level": level,
             "party_group": party_group,
             "is_own_party": is_own_party,
@@ -1537,7 +1940,10 @@ class RiotLocalClient:
             auth,
             reveal_hidden_names=reveal_hidden_names,
             henrik_api_key=henrik_api_key,
+            self_puuid=self_puuid,
+            fetch_history_for_parties=False,
         )
+        self._apply_presence_name_fallbacks(enriched, [self_puuid], all_presences)
         row = self._build_player_row(
             raw_self,
             self_puuid,
@@ -1684,6 +2090,8 @@ class RiotLocalClient:
             incognito_puuids=self._extract_incognito_puuids(raw_members, self_puuid),
             reveal_hidden_names=reveal_hidden_names,
             henrik_api_key=henrik_api_key,
+            self_puuid=self_puuid,
+            fetch_history_for_parties=False,
         )
 
         # Fallback tier or name hints directly from presence / party member record (without mutating cache)
@@ -1775,6 +2183,30 @@ class RiotLocalClient:
             "status_message": "Lobby conectado vía Riot Client local (solo lectura).",
         }
 
+    def _apply_presence_name_fallbacks(
+        self,
+        enriched: dict[str, dict[str, Any]],
+        puuids: list[str],
+        all_presences: dict[str, dict[str, Any]],
+    ) -> None:
+        """Populate unresolved player names from local chat presences / global name cache without mutating match cache."""
+        for pid in puuids:
+            if not pid:
+                continue
+            ent = dict(enriched.get(pid) or extract_peak_tier(None))
+            if not ent.get("name") or str(ent.get("name")) == "Jugador":
+                pres = all_presences.get(pid) or {}
+                if pres.get("game_name"):
+                    ent["name"] = str(pres["game_name"]).strip()
+                    ent["tag"] = str(pres.get("game_tag") or "VAL").strip() or "VAL"
+                else:
+                    with self._lock:
+                        cached_name = self._name_cache.get(pid)
+                    if cached_name is not None and cached_name[0] and cached_name[0] != "Jugador":
+                        ent["name"] = cached_name[0]
+                        ent["tag"] = cached_name[1] or "VAL"
+            enriched[pid] = ent
+
     def _merge_tier_hints(
         self,
         all_presences: dict[str, dict[str, Any]],
@@ -1803,16 +2235,6 @@ class RiotLocalClient:
         match_id = str(match.get("MatchID") or "")
         players = match.get("Players") or []
         puuids = [str(p.get("Subject") or "") for p in players if p.get("Subject")]
-        enriched = self._enrich_players(
-            match_id,
-            puuids,
-            shard,
-            auth,
-            incognito_puuids=self._extract_incognito_puuids(players, self_puuid),
-            reveal_hidden_names=reveal_hidden_names,
-            henrik_api_key=henrik_api_key,
-        )
-        tier_hints = self._merge_tier_hints(all_presences, party_tier_hints)
 
         self_team_id = ""
         for p in players:
@@ -1853,6 +2275,20 @@ class RiotLocalClient:
             is_custom=is_custom,
         )
         queue_id = mode_meta["mode_id"]
+
+        enriched = self._enrich_players(
+            match_id,
+            puuids,
+            shard,
+            auth,
+            incognito_puuids=self._extract_incognito_puuids(players, self_puuid),
+            reveal_hidden_names=reveal_hidden_names,
+            henrik_api_key=henrik_api_key,
+            self_puuid=self_puuid,
+            fetch_history_for_parties=(mode_meta["layout"] != "ffa"),
+        )
+        self._apply_presence_name_fallbacks(enriched, puuids, all_presences)
+        tier_hints = self._merge_tier_hints(all_presences, party_tier_hints)
 
         # Order players ally-first before assigning party numbers so ally party numbers appear first
         ordered_for_party = (
@@ -2024,7 +2460,9 @@ class RiotLocalClient:
             incognito_puuids=self._extract_incognito_puuids(players, self_puuid),
             reveal_hidden_names=reveal_hidden_names,
             henrik_api_key=henrik_api_key,
+            self_puuid=self_puuid,
         )
+        self._apply_presence_name_fallbacks(enriched, puuids, all_presences)
         tier_hints = self._merge_tier_hints(all_presences, party_tier_hints)
         party_groups = self._assign_party_groups(
             players,
@@ -2104,7 +2542,13 @@ class RiotLocalClient:
             "status_message": "Selección de agente en curso. Los enemigos aparecerán cuando inicie la carga de la partida.",
         }
 
-    def _get_cached_match_detail(self, match_id: str, shard: str, headers: dict[str, str]) -> dict[str, Any] | None:
+    def _get_cached_match_detail(
+        self,
+        match_id: str,
+        shard: str,
+        headers: dict[str, str],
+        auth: dict[str, str] | None = None,
+    ) -> dict[str, Any] | None:
         cache_file = self._match_disk_cache_dir / f"{match_id}.json"
         if cache_file.exists():
             try:
@@ -2112,11 +2556,14 @@ class RiotLocalClient:
             except (OSError, json.JSONDecodeError):
                 pass
         try:
-            res = self._remote_session.get(
-                f"https://pd.{shard}.a.pvp.net/match-details/v1/matches/{match_id}",
-                headers=headers,
-                timeout=7,
-            )
+            url = f"https://pd.{shard}.a.pvp.net/match-details/v1/matches/{match_id}"
+            if auth is not None:
+                status, data = self._pd_request_with_retry("GET", url, auth, timeout=6.0, retries=1)
+                if status == 200 and isinstance(data, dict):
+                    cache_file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+                    return data
+                return None
+            res = self._remote_session.get(url, headers=headers, timeout=7)
             if res.status_code == 200:
                 data = res.json()
                 cache_file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
@@ -2135,17 +2582,21 @@ class RiotLocalClient:
         lockfile = self.read_lockfile()
         if not lockfile:
             return None
+        self._active_lockfile = lockfile
         auth = self.get_local_auth(lockfile)
         if not auth:
             return None
 
         puuid = auth["puuid"]
+        self._get_local_self_identity(lockfile, puuid)
         region, shard = self.detect_region_shard(lockfile, str(settings.get("region", "auto")))
         headers = self._riot_headers(auth)
 
         names = self._fetch_names(shard, auth, [puuid])
         gname, gtag = names.get(puuid, ("Jugador", "VAL"))
-        mmr_summary = self._fetch_player_mmr_and_form(shard, auth, puuid)
+        mmr_summary = self._fetch_player_mmr_and_form(shard, auth, puuid, fetch_history_for_parties=False)
+        if mmr_summary.get("mmr_ok"):
+            self._remember_player_mmr(puuid, mmr_summary)
 
         norm_mode = normalize_mode(mode)
         # Fetch recent match history (only pass Riot queue param for Riot single-queue IDs;
@@ -2156,11 +2607,11 @@ class RiotLocalClient:
             hist_url = f"https://pd.{shard}.a.pvp.net/match-history/v1/history/{puuid}?startIndex=0&endIndex={end_idx}"
             if norm_mode in _RIOT_HISTORY_QUEUE_PARAMS:
                 hist_url += f"&queue={norm_mode}"
-            r_hist = self._remote_session.get(hist_url, headers=headers, timeout=6)
-            if r_hist.status_code == 200:
+            hist_st, hist_data = self._pd_request_with_retry("GET", hist_url, auth, timeout=6.0, retries=1)
+            if hist_st == 200 and isinstance(hist_data, dict):
                 history_ids = [
                     str(item.get("MatchID"))
-                    for item in (r_hist.json().get("History") or [])
+                    for item in (hist_data.get("History") or [])
                     if item.get("MatchID")
                 ]
         except Exception:
@@ -2170,13 +2621,15 @@ class RiotLocalClient:
         rr_by_match: dict[str, int] = {}
         rr_trend: list[dict[str, Any]] = []
         try:
-            r_upd = self._remote_session.get(
+            upd_st, upd_data = self._pd_request_with_retry(
+                "GET",
                 f"https://pd.{shard}.a.pvp.net/mmr/v1/players/{puuid}/competitiveupdates?startIndex=0&endIndex=20&queue=competitive",
-                headers=headers,
-                timeout=6,
+                auth,
+                timeout=6.0,
+                retries=1,
             )
-            if r_upd.status_code == 200:
-                upd_matches = r_upd.json().get("Matches") or []
+            if upd_st == 200 and isinstance(upd_data, dict):
+                upd_matches = upd_data.get("Matches") or []
                 for m in upd_matches:
                     mid = str(m.get("MatchID") or "")
                     delta = int(m.get("RankedRatingEarned", 0) or 0)
@@ -2212,8 +2665,8 @@ class RiotLocalClient:
             pass
 
         match_details: list[dict[str, Any]] = []
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            futs = [pool.submit(self._get_cached_match_detail, mid, shard, headers) for mid in history_ids[:20]]
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futs = [pool.submit(self._get_cached_match_detail, mid, shard, headers, auth) for mid in history_ids[:20]]
             for fut in futs:
                 try:
                     d = fut.result(timeout=8)
