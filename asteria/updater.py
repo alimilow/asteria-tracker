@@ -16,6 +16,7 @@ Design & safety guarantees:
 from __future__ import annotations
 
 import ctypes
+from ctypes import wintypes
 import hashlib
 import os
 import re
@@ -42,8 +43,8 @@ ALLOWED_DOWNLOAD_HOSTS: frozenset[str] = frozenset({
 })
 
 CREATE_NO_WINDOW = 0x08000000
-DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 _VERSION_RE = re.compile(r"^\s*v?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.\-]+))?(?:\+[0-9A-Za-z.\-]+)?\s*$")
 _MIN_VALID_EXE_BYTES = 1_000_000
@@ -149,33 +150,118 @@ def sanitize_child_env(base_env: dict[str, str] | None = None) -> dict[str, str]
     return src
 
 
+def _escape_cmd_value(value: str) -> str:
+    """Escape percent signs so batch variable expansion cannot mangle file paths."""
+    return str(value).replace("%", "%%")
+
+
+def _query_process_image_path(pid: int) -> str:
+    """Return full Win32 executable path for a PID, or empty string if unavailable."""
+    if sys.platform != "win32" or pid <= 0:
+        return ""
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(32768)
+            size = wintypes.DWORD(len(buf))
+            if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return buf.value
+            return ""
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return ""
+
+
+def _detect_pyinstaller_bootloader_pid(current_exe: Path) -> int:
+    """Return parent PID when running under PyInstaller's one-file bootloader wrapper."""
+    if sys.platform != "win32":
+        return 0
+    try:
+        ppid = int(os.getppid())
+        if ppid <= 0 or ppid == os.getpid():
+            return 0
+        parent_img = _query_process_image_path(ppid)
+        if not parent_img:
+            return 0
+        if os.path.normcase(str(Path(parent_img).resolve())) == os.path.normcase(str(current_exe.resolve())):
+            return ppid
+    except Exception:
+        pass
+    return 0
+
+
 def build_windows_update_script(
     current_exe: Path,
     staged_exe: Path,
     *,
     parent_pid: int,
+    bootloader_pid: int = 0,
+    log_path: Path | None = None,
 ) -> str:
     """Generate a resilient, rollback-safe, self-deleting Windows .cmd swap script."""
-    target = str(current_exe.resolve())
-    staged = str(staged_exe.resolve())
-    backup = f"{target}.old"
+    resolved_target = current_exe.resolve()
+    resolved_staged = staged_exe.resolve()
+    target = _escape_cmd_value(str(resolved_target))
+    target_dir = _escape_cmd_value(str(resolved_target.parent))
+    staged = _escape_cmd_value(str(resolved_staged))
+    backup = _escape_cmd_value(f"{resolved_target}.old")
+    update_log = _escape_cmd_value(str((log_path or (resolved_staged.parent / "last_update_error.log")).resolve()))
     pid = max(0, int(parent_pid))
+    boot_pid = max(0, int(bootloader_pid))
+    if boot_pid == pid:
+        boot_pid = 0
     return (
         "@echo off\r\n"
+        "chcp 65001 >nul 2>&1\r\n"
         "setlocal EnableExtensions\r\n"
         f'set "TARGET={target}"\r\n'
+        f'set "TARGET_DIR={target_dir}"\r\n'
         f'set "STAGED={staged}"\r\n'
         f'set "BACKUP={backup}"\r\n'
+        f'set "UPDATE_LOG={update_log}"\r\n'
+        'set "_PYI_APPLICATION_HOME_DIR="\r\n'
+        'set "_PYI_ARCHIVE_FILE="\r\n'
+        'set "_PYI_PARENT_PROCESS_LEVEL="\r\n'
+        'set "_PYI_SPLASH_IPC="\r\n'
+        'set "_MEIPASS="\r\n'
+        'set "_MEIPASS2="\r\n'
+        'set "PYINSTALLER_RESET_ENVIRONMENT=1"\r\n'
         f"set TARGET_PID={pid}\r\n"
+        f"set BOOTLOADER_PID={boot_pid}\r\n"
         "set /a TRIES=0\r\n"
         "\r\n"
         ":wait_exit\r\n"
         "if %TARGET_PID% GTR 0 (\r\n"
-        '  tasklist /FI "PID eq %TARGET_PID%" 2>nul | find /I "%TARGET_PID%" >nul\r\n'
+        '  "%SystemRoot%\\System32\\tasklist.exe" /FI "PID eq %TARGET_PID%" /NH 2>nul | "%SystemRoot%\\System32\\find.exe" /I "%TARGET_PID%" >nul\r\n'
         "  if not errorlevel 1 (\r\n"
         "    set /a TRIES+=1\r\n"
         "    if %TRIES% GEQ 40 goto do_swap\r\n"
-        "    ping -n 2 127.0.0.1 >nul\r\n"
+        '    "%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul\r\n'
+        "    goto wait_exit\r\n"
+        "  )\r\n"
+        ")\r\n"
+        "if %BOOTLOADER_PID% GTR 0 (\r\n"
+        '  "%SystemRoot%\\System32\\tasklist.exe" /FI "PID eq %BOOTLOADER_PID%" /NH 2>nul | "%SystemRoot%\\System32\\find.exe" /I "%BOOTLOADER_PID%" >nul\r\n'
+        "  if not errorlevel 1 (\r\n"
+        "    set /a TRIES+=1\r\n"
+        "    if %TRIES% GEQ 40 goto do_swap\r\n"
+        '    "%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul\r\n'
         "    goto wait_exit\r\n"
         "  )\r\n"
         ")\r\n"
@@ -188,21 +274,30 @@ def build_windows_update_script(
         'if exist "%TARGET%" (\r\n'
         "  set /a SWAP_TRIES+=1\r\n"
         "  if %SWAP_TRIES% GEQ 30 goto fail_restore\r\n"
-        "  ping -n 2 127.0.0.1 >nul\r\n"
+        '  "%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul\r\n'
         "  goto swap_loop\r\n"
         ")\r\n"
         'move /y "%STAGED%" "%TARGET%" >nul 2>&1\r\n'
-        "if errorlevel 1 goto fail_restore\r\n"
+        "if errorlevel 1 (\r\n"
+        '  copy /y "%STAGED%" "%TARGET%" >nul 2>&1\r\n'
+        "  if errorlevel 1 goto fail_restore\r\n"
+        '  del /f /q "%STAGED%" >nul 2>&1\r\n'
+        ")\r\n"
+        'if not exist "%TARGET%" goto fail_restore\r\n'
         'if exist "%BACKUP%" del /f /q "%BACKUP%" >nul 2>&1\r\n'
+        'if exist "%UPDATE_LOG%" del /f /q "%UPDATE_LOG%" >nul 2>&1\r\n'
+        'cd /d "%TARGET_DIR%" >nul 2>&1\r\n'
+        'set "ASTERIA_FORCE_SHOW=1"\r\n'
         'start "" "%TARGET%"\r\n'
-        'del /f /q "%~f0" >nul 2>&1\r\n'
-        "exit /b 0\r\n"
+        '(goto) 2>nul & del /f /q "%~f0" >nul 2>&1\r\n'
         "\r\n"
         ":fail_restore\r\n"
+        '> "%UPDATE_LOG%" echo Update swap failed.\r\n'
         'if not exist "%TARGET%" if exist "%BACKUP%" move /y "%BACKUP%" "%TARGET%" >nul 2>&1\r\n'
+        'cd /d "%TARGET_DIR%" >nul 2>&1\r\n'
+        'set "ASTERIA_FORCE_SHOW=1"\r\n'
         'if exist "%TARGET%" start "" "%TARGET%"\r\n'
-        'del /f /q "%~f0" >nul 2>&1\r\n'
-        "exit /b 1\r\n"
+        '(goto) 2>nul & del /f /q "%~f0" >nul 2>&1\r\n'
     )
 
 
@@ -621,14 +716,17 @@ class UpdateManager:
                 "update": self.get_status(),
             }
 
-        # Frozen Windows .exe mode: write rollback-safe swap .cmd and launch detached
+        # Frozen Windows .exe mode: write rollback-safe swap .cmd and launch windowless
         script_path = self._updates_dir / "apply_update.cmd"
         try:
             self._updates_dir.mkdir(parents=True, exist_ok=True)
+            bootloader_pid = _detect_pyinstaller_bootloader_pid(self._current_exe)
             script_text = build_windows_update_script(
                 self._current_exe,
                 staged,
                 parent_pid=os.getpid(),
+                bootloader_pid=bootloader_pid,
+                log_path=self._updates_dir / "last_update_error.log",
             )
             script_path.write_text(script_text, encoding="utf-8")
 
@@ -636,12 +734,17 @@ class UpdateManager:
             can_write = _has_write_permission(self._current_exe.parent)
 
             if can_write:
+                # Never combine DETACHED_PROCESS with CREATE_NO_WINDOW: on console=False GUI apps
+                # DETACHED_PROCESS strips console/std handles and breaks cmd.exe pipes immediately.
                 subprocess.Popen(
-                    ["cmd.exe", "/c", str(script_path)],
+                    ["cmd.exe", "/d", "/c", "call", f".\\{script_path.name}"],
                     cwd=str(self._updates_dir),
                     env=clean_env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
                     close_fds=True,
-                    creationflags=CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+                    creationflags=CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
                 )
             else:
                 # Elevate via UAC when AsteriaTracker.exe lives in a protected folder like Program Files
@@ -650,7 +753,7 @@ class UpdateManager:
                         None,
                         "runas",
                         "cmd.exe",
-                        f'/c "{script_path}"',
+                        f'/d /c call "{script_path}"',
                         str(self._updates_dir),
                         0,  # SW_HIDE
                     )
@@ -663,7 +766,16 @@ class UpdateManager:
                 self._error = ""
 
             if exit_cb is not None:
-                threading.Timer(0.25, exit_cb).start()
+                def _request_exit() -> None:
+                    try:
+                        exit_cb()
+                    except Exception:
+                        pass
+
+                t_exit = threading.Timer(0.25, _request_exit)
+                t_exit.daemon = True
+                t_exit.name = "AsteriaUpdateExit"
+                t_exit.start()
 
             return {"ok": True, "mode": "self_replace", "update": self.get_status()}
         except Exception as exc:

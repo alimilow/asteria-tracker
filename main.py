@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import os
 import sys
 import threading
 import urllib.request
@@ -392,6 +393,26 @@ class WindowApi:
         return self.quit_app()
 
 
+def should_start_in_background(
+    init_settings: dict[str, Any],
+    *,
+    cli_background: bool = False,
+    cli_show: bool = False,
+    env: dict[str, str] | Any | None = None,
+    tray_active: bool = True,
+) -> bool:
+    """Decide whether to start hidden in the tray, respecting explicit post-update force-show."""
+    env_map = os.environ if env is None else env
+    raw_force = str(env_map.pop("ASTERIA_FORCE_SHOW", "") or "").strip().lower()
+    force_show = bool(cli_show) or raw_force in ("1", "true", "yes")
+    if force_show:
+        return False
+    want_hidden = bool(init_settings.get("run_in_background", True)) and (
+        bool(cli_background) or bool(init_settings.get("start_minimized", False))
+    )
+    return bool(want_hidden and tray_active)
+
+
 def run_self_check() -> int:
     """Start local backend on an ephemeral port, verify core routes + pywebview import, and exit."""
     import webview  # noqa: F401 - verifies Edge WebView2 Python binding is installed
@@ -457,6 +478,11 @@ def main() -> int:
         help="Start hidden in the Windows system tray (background mode).",
     )
     parser.add_argument(
+        "--show",
+        action="store_true",
+        help="Show the main window on startup even when start_minimized is enabled.",
+    )
+    parser.add_argument(
         "--allow-multiple",
         action="store_true",
         help="Bypass the single-instance lock (for debugging).",
@@ -516,10 +542,12 @@ def main() -> int:
         )
         backend.start_background_services(start_tray=True)
 
-        want_hidden = bool(init_settings.get("run_in_background", True)) and (
-            bool(args.background) or bool(init_settings.get("start_minimized", False))
+        start_in_background = should_start_in_background(
+            init_settings,
+            cli_background=bool(args.background),
+            cli_show=bool(args.show),
+            tray_active=backend.background.is_tray_active(),
         )
-        start_in_background = bool(want_hidden and backend.background.is_tray_active())
         window_api.set_initial_hidden(start_in_background)
         if start_in_background:
             backend.background.set_window_hidden(True, notify_first_time=False)

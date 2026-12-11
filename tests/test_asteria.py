@@ -7,6 +7,7 @@ import ctypes
 import json
 import os
 import queue
+import subprocess
 import sys
 import tempfile
 import threading
@@ -2905,8 +2906,19 @@ class TestGitHubAutoUpdater(unittest.TestCase):
         self.assertNotIn("_PYI_ARCHIVE_FILE", cleaned)
         self.assertNotIn("_MEIPASS2", cleaned)
 
-        script = build_windows_update_script(Path("C:/Apps/AsteriaTracker.exe"), Path("C:/Temp/staged.exe"), parent_pid=1234)
+        script = build_windows_update_script(
+            Path("C:/Apps/100%/AsteriaTracker.exe"),
+            Path("C:/Temp/staged.exe"),
+            parent_pid=1234,
+            bootloader_pid=5678,
+        )
+        self.assertIn("chcp 65001", script)
         self.assertIn("TARGET_PID=1234", script)
+        self.assertIn("BOOTLOADER_PID=5678", script)
+        self.assertIn("100%%", script)
+        self.assertIn('set "_PYI_ARCHIVE_FILE="', script)
+        self.assertIn('set "PYINSTALLER_RESET_ENVIRONMENT=1"', script)
+        self.assertIn('set "ASTERIA_FORCE_SHOW=1"', script)
         self.assertIn("fail_restore", script)
         self.assertIn('start "" "%TARGET%"', script)
 
@@ -3011,6 +3023,11 @@ class TestGitHubAutoUpdater(unittest.TestCase):
             mock_popen.assert_called_once()
             popen_kwargs = mock_popen.call_args.kwargs
             self.assertFalse(any(k.startswith(("_PYI_", "_MEIPASS")) for k in popen_kwargs["env"]))
+            self.assertEqual(popen_kwargs["creationflags"] & 0x00000008, 0)  # Must never set DETACHED_PROCESS
+            self.assertNotEqual(popen_kwargs["creationflags"] & 0x08000000, 0)  # CREATE_NO_WINDOW
+            self.assertEqual(popen_kwargs["stdin"], subprocess.DEVNULL)
+            self.assertEqual(popen_kwargs["stdout"], subprocess.DEVNULL)
+            self.assertEqual(popen_kwargs["stderr"], subprocess.DEVNULL)
             self.assertTrue((upd_dir / "apply_update.cmd").is_file())
             self.assertTrue(exit_called.wait(timeout=1.5))
 
@@ -3064,6 +3081,120 @@ class TestGitHubAutoUpdater(unittest.TestCase):
             # 5. Cleanup removes leftover artifacts cleanly
             mgr.cleanup_old_artifacts()
             self.assertFalse((upd_dir / "apply_update.cmd").exists())
+
+    def test_windows_update_script_real_execution_and_force_show(self) -> None:
+        from asteria.updater import (
+            CREATE_NEW_PROCESS_GROUP,
+            CREATE_NO_WINDOW,
+            _escape_cmd_value,
+            build_windows_update_script,
+        )
+        from main import should_start_in_background
+
+        # Post-update relaunch must show window even when start_minimized is enabled
+        bg_settings = {"run_in_background": True, "start_minimized": True}
+        self.assertTrue(should_start_in_background(bg_settings, env={}, tray_active=True))
+        env_show = {"ASTERIA_FORCE_SHOW": "1"}
+        self.assertFalse(should_start_in_background(bg_settings, env=env_show, tray_active=True))
+        self.assertNotIn("ASTERIA_FORCE_SHOW", env_show)
+        self.assertFalse(should_start_in_background(bg_settings, cli_background=True, cli_show=True, env={}, tray_active=True))
+
+        if sys.platform != "win32":
+            return
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            app_dir = base / "Carpeta (Música & 100%)"
+            upd_dir = base / "AppData (José & Co)" / "updates"
+            app_dir.mkdir(parents=True)
+            upd_dir.mkdir(parents=True)
+
+            target = app_dir / "AsteriaTracker.exe"
+            staged = upd_dir / "AsteriaTracker-1.2.1.exe"
+            err_log = upd_dir / "last_update_error.log"
+            target.write_bytes(b"OLD_BINARY")
+            staged.write_bytes(b"NEW_BINARY")
+            err_log.write_text("old error", encoding="utf-8")
+
+            sleeper = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(0.5)"],
+                creationflags=CREATE_NO_WINDOW,
+            )
+            marker = base / "relaunched.txt"
+            probe_py = base / "probe.py"
+            probe_py.write_text(
+                "import os, sys\n"
+                "with open(sys.argv[1], 'w', encoding='utf-8') as f:\n"
+                "    pyi = [k for k in os.environ if k.startswith(('_PYI_', '_MEIPASS'))]\n"
+                "    f.write(f\"{os.getcwd()}|{os.environ.get('ASTERIA_FORCE_SHOW', '')}|{','.join(pyi)}\")\n",
+                encoding="utf-8",
+            )
+            script_text = build_windows_update_script(
+                target,
+                staged,
+                parent_pid=sleeper.pid,
+                log_path=err_log,
+            )
+            relaunch_cmd = f'"{_escape_cmd_value(sys.executable)}" "{_escape_cmd_value(str(probe_py))}" "{_escape_cmd_value(str(marker))}"'
+            script_text = script_text.replace('start "" "%TARGET%"', relaunch_cmd)
+            script_path = upd_dir / "apply_update.cmd"
+            script_path.write_text(script_text, encoding="utf-8")
+
+            env = dict(os.environ)
+            env["_PYI_ARCHIVE_FILE"] = "C:\\stale.exe"
+            env["_MEIPASS2"] = "C:\\stale_mei"
+
+            proc = subprocess.Popen(
+                ["cmd.exe", "/d", "/c", "call", f".\\{script_path.name}"],
+                cwd=str(upd_dir),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
+            )
+            rc = proc.wait(timeout=15)
+            sleeper.wait(timeout=5)
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(target.read_bytes(), b"NEW_BINARY")
+            self.assertFalse(staged.exists())
+            self.assertFalse(script_path.exists())
+            self.assertFalse(err_log.exists())
+            self.assertTrue(marker.is_file())
+            cwd_seen, force_show_seen, pyi_seen = marker.read_text(encoding="utf-8").split("|")
+            self.assertEqual(Path(cwd_seen).resolve(), app_dir.resolve())
+            self.assertEqual(force_show_seen, "1")
+            self.assertEqual(pyi_seen, "")
+
+            # Rollback safety: missing staged file restores original target and writes error log
+            rb_target = base / "rb" / "AsteriaTracker.exe"
+            rb_upd = base / "rb" / "updates"
+            rb_upd.mkdir(parents=True)
+            rb_target.write_bytes(b"KEEP_OLD")
+            rb_log = rb_upd / "last_update_error.log"
+            rb_script = rb_upd / "apply_update.cmd"
+            rb_text = build_windows_update_script(
+                rb_target,
+                rb_upd / "missing.exe",
+                parent_pid=0,
+                log_path=rb_log,
+            ).replace('start "" "%TARGET%"', "rem skip relaunch")
+            rb_script.write_text(rb_text, encoding="utf-8")
+            proc_rb = subprocess.Popen(
+                ["cmd.exe", "/d", "/c", "call", f".\\{rb_script.name}"],
+                cwd=str(rb_upd),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
+            )
+            self.assertEqual(proc_rb.wait(timeout=10), 0)
+            self.assertEqual(rb_target.read_bytes(), b"KEEP_OLD")
+            self.assertTrue(rb_log.is_file())
+            self.assertFalse(rb_script.exists())
 
     def test_updater_server_endpoints_and_config_persistence(self) -> None:
         from asteria.updater import UpdateManager
