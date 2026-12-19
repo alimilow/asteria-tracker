@@ -1,6 +1,6 @@
 """Asteria Tracker — Standalone Valorant Desktop Tracker."""
 
 APP_NAME = "Asteria Tracker"
-__version__ = "1.3.0"
+__version__ = "1.3.1"
 GITHUB_REPO = "alimilow/asteria-tracker"
 GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"

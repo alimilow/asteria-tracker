@@ -239,6 +239,95 @@ def parse_presence_payload(private_b64: str | None) -> dict[str, Any]:
     }
 
 
+_NIL_UUID = "00000000-0000-0000-0000-000000000000"
+
+
+def _clean_party_id(raw: Any) -> str:
+    pid = str(raw or "").strip()
+    if not pid or pid == _NIL_UUID:
+        return ""
+    return pid
+
+
+def _results_compatible(res_a: str, res_b: str) -> bool:
+    """Return True unless one partner clearly won (W) and the other clearly lost (L).
+
+    In Competitive, a Draw can grant +2 RR (W) to one partner and 0 RR (D) to the other,
+    and a demotion-shield loss can grant 0 RR (D) vs negative RR (L).
+    """
+    a = str(res_a or "").strip().upper()
+    b = str(res_b or "").strip().upper()
+    if not a or not b or a == b or a == "D" or b == "D":
+        return True
+    return False
+
+
+def _merge_recent_matches(
+    existing: list[dict[str, Any]],
+    incoming: list[dict[str, Any]],
+    limit: int = 25,
+) -> list[dict[str, Any]]:
+    """Merge recent match records by match_id while preserving results, queue, and order."""
+    merged: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for source in (existing or (), incoming or ()):
+        for item in source:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("match_id") or "").strip()
+            if not mid:
+                continue
+            res = str(item.get("result") or "").strip().upper()
+            st = int(item.get("start_time", 0) or 0)
+            q = str(item.get("queue") or "").strip().lower()
+            cur = merged.get(mid)
+            if cur is None:
+                merged[mid] = {"match_id": mid, "result": res, "start_time": st, "queue": q}
+                order.append(mid)
+            else:
+                if not cur["result"] and res:
+                    cur["result"] = res
+                if st > cur["start_time"]:
+                    cur["start_time"] = st
+                if not cur["queue"] and q:
+                    cur["queue"] = q
+    items = [(idx, merged[mid]) for idx, mid in enumerate(order)]
+    if any(rec["start_time"] > 0 for _, rec in items):
+        items.sort(key=lambda pair: (0 if pair[1]["start_time"] > 0 else 1, -pair[1]["start_time"], pair[0]))
+    return [rec for _, rec in items[:limit]]
+
+
+def extract_match_party_summary(detail: dict[str, Any]) -> dict[str, Any] | None:
+    """Extract compact partyId/teamId summary from a Riot PD match-details payload."""
+    if not isinstance(detail, dict):
+        return None
+    raw_players = detail.get("players") or detail.get("Players") or []
+    if not isinstance(raw_players, list):
+        return None
+    info = detail.get("matchInfo") or detail.get("MatchInfo") or {}
+    match_id = str(info.get("matchId") or info.get("MatchID") or "").strip()
+    game_start_ms = int(info.get("gameStartMillis") or info.get("GameStartMillis") or 0)
+    queue_id = str(info.get("queueID") or info.get("QueueID") or "").strip().lower()
+    players: dict[str, dict[str, str]] = {}
+    for pl in raw_players:
+        if not isinstance(pl, dict):
+            continue
+        subj = str(pl.get("subject") or pl.get("Subject") or "").strip()
+        if not subj:
+            continue
+        pid = _clean_party_id(pl.get("partyId") if "partyId" in pl else pl.get("PartyID"))
+        tid = str(pl.get("teamId") or pl.get("TeamID") or "").strip()
+        players[subj] = {"party_id": pid, "team_id": tid}
+    if not players:
+        return None
+    return {
+        "match_id": match_id,
+        "game_start_ms": game_start_ms,
+        "queue_id": queue_id,
+        "players": players,
+    }
+
+
 def _is_current_or_newer_season(
     sid: str,
     current_season_id: str | None,
@@ -453,7 +542,12 @@ class RiotLocalClient:
         cache_root = assets_cache_base.parent if isinstance(assets_cache_base, Path) else (get_app_data_dir() / "cache")
         self._name_disk_cache_path = cache_root / "player_names.json"
         self._load_name_disk_cache()
-        self._match_disk_cache_dir = get_app_data_dir() / "cache" / "matches"
+        self._premade_disk_cache_path = cache_root / "known_premades.json"
+        self._match_party_cache: dict[str, dict[str, Any]] = {}
+        self._match_detail_retry_after: dict[str, float] = {}
+        self._known_premades: dict[tuple[str, str], dict[str, Any]] = {}
+        self._load_premade_disk_cache()
+        self._match_disk_cache_dir = cache_root / "matches"
         self._match_disk_cache_dir.mkdir(parents=True, exist_ok=True)
         # Local loopback HTTPS uses a self-signed cert managed by Riot Client
         self._local_session = requests.Session()
@@ -512,10 +606,144 @@ class RiotLocalClient:
         with self._live_fetch_lock:
             self._last_live_cache = (0.0, None)
 
+    def _load_premade_disk_cache(self) -> None:
+        """Load persisted confirmed premade pairs from disk (30-day TTL)."""
+        path = self._premade_disk_cache_path
+        if not path.is_file():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return
+            now = time.time()
+            max_age = 30 * 86400.0
+            loaded: dict[tuple[str, str], dict[str, Any]] = {}
+            for key_str, val in raw.items():
+                if not isinstance(key_str, str) or "|" not in key_str or not isinstance(val, dict):
+                    continue
+                a, b = key_str.split("|", 1)
+                if not a or not b or a == b:
+                    continue
+                ts = float(val.get("ts", 0.0) or 0.0)
+                if ts > 0.0 and (now - ts) > max_age:
+                    continue
+                mids = [str(m) for m in (val.get("match_ids") or []) if m][:5]
+                count = max(int(val.get("count", 0) or 0), len(mids), 1)
+                pair = (a, b) if a < b else (b, a)
+                loaded[pair] = {"ts": ts or now, "count": count, "match_ids": mids}
+            if loaded:
+                with self._lock:
+                    self._known_premades.update(loaded)
+        except Exception:
+            pass
+
+    def _save_premade_disk_cache_locked(self) -> None:
+        """Persist confirmed premade pairs atomically (caller holds `self._lock`)."""
+        try:
+            self._premade_disk_cache_path.parent.mkdir(parents=True, exist_ok=True)
+            ordered = sorted(
+                self._known_premades.items(),
+                key=lambda kv: float(kv[1].get("ts", 0.0) or 0.0),
+            )[-2000:]
+            payload = {
+                f"{a}|{b}": {
+                    "ts": float(meta.get("ts", 0.0) or 0.0),
+                    "count": int(meta.get("count", 1) or 1),
+                    "match_ids": list(meta.get("match_ids") or [])[:5],
+                }
+                for (a, b), meta in ordered
+            }
+            tmp = self._premade_disk_cache_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self._premade_disk_cache_path)
+        except Exception:
+            pass
+
+    def _record_match_detail_parties(
+        self,
+        detail: dict[str, Any],
+        *,
+        persist: bool = True,
+    ) -> dict[str, Any] | None:
+        """Index exact partyId data from match-details, seed names, and record known premades."""
+        summary = extract_match_party_summary(detail)
+        if summary is None:
+            return None
+        mid = summary["match_id"]
+        game_start_ms = int(summary["game_start_ms"] or 0)
+        match_ts_sec = (game_start_ms / 1000.0) if game_start_ms > 0 else time.time()
+
+        raw_players = detail.get("players") or detail.get("Players") or []
+        names_to_seed: dict[str, tuple[str, str]] = {}
+        for pl in raw_players:
+            if not isinstance(pl, dict):
+                continue
+            subj = str(pl.get("subject") or pl.get("Subject") or "").strip()
+            gname = str(pl.get("gameName") or pl.get("GameName") or "").strip()
+            gtag = str(pl.get("tagLine") or pl.get("TagLine") or "").strip()
+            if subj and gname and gname != "Jugador":
+                names_to_seed[subj] = (gname, gtag or "VAL")
+
+        by_party: dict[str, list[str]] = {}
+        for subj, pdata in summary["players"].items():
+            pid = pdata["party_id"]
+            if pid:
+                by_party.setdefault(pid, []).append(subj)
+
+        changed_names = False
+        changed_premades = False
+        with self._lock:
+            if mid:
+                self._match_party_cache[mid] = summary
+                self._match_detail_retry_after.pop(mid, None)
+                while len(self._match_party_cache) > 200:
+                    oldest = next(iter(self._match_party_cache))
+                    self._match_party_cache.pop(oldest, None)
+
+            for subj, pair in names_to_seed.items():
+                existing_name = self._name_cache.get(subj)
+                if existing_name is None or not existing_name[0] or existing_name[0] == "Jugador":
+                    self._name_cache[subj] = pair
+                    changed_names = True
+
+            for members in by_party.values():
+                if len(members) < 2:
+                    continue
+                for i in range(len(members)):
+                    for j in range(i + 1, len(members)):
+                        a, b = members[i], members[j]
+                        if a == b:
+                            continue
+                        key = (a, b) if a < b else (b, a)
+                        prev = self._known_premades.get(key)
+                        prev_mids = list(prev.get("match_ids") or []) if prev else []
+                        new_mids = list(prev_mids)
+                        if mid and mid not in new_mids:
+                            new_mids.insert(0, mid)
+                            new_mids = new_mids[:5]
+                        prev_ts = float(prev.get("ts", 0.0) or 0.0) if prev else 0.0
+                        new_ts = max(prev_ts, match_ts_sec)
+                        new_count = max(len(new_mids), int(prev.get("count", 0) or 0) if prev else 0, 1)
+                        if prev is None or new_mids != prev_mids or new_ts > prev_ts or new_count != prev.get("count"):
+                            self._known_premades[key] = {
+                                "ts": new_ts,
+                                "count": new_count,
+                                "match_ids": new_mids,
+                            }
+                            changed_premades = True
+
+            if persist and changed_names:
+                self._save_name_disk_cache_locked()
+            if persist and changed_premades:
+                self._save_premade_disk_cache_locked()
+        return summary
+
     def clear_runtime_cache(self) -> None:
         with self._lock:
             self._match_player_cache.clear()
             self._player_mmr_cache.clear()
+            self._match_party_cache.clear()
+            self._match_detail_retry_after.clear()
             self._pd_backoff_until = 0.0
             self._friends_synced_at = 0.0
         with self._live_fetch_lock:
@@ -729,7 +957,23 @@ class RiotLocalClient:
         clean = {
             k: v
             for k, v in mmr.items()
-            if k not in ("name", "tag", "name_ok", "retry_count", "retry_after", "mmr_retry_count", "mmr_retry_after", "name_retry_count", "name_retry_after", "fetched_at")
+            if k not in (
+                "name",
+                "tag",
+                "name_ok",
+                "retry_count",
+                "retry_after",
+                "mmr_retry_count",
+                "mmr_retry_after",
+                "name_retry_count",
+                "name_retry_after",
+                "upd_retry_count",
+                "upd_retry_after",
+                "history_ok",
+                "history_retry_count",
+                "history_retry_after",
+                "fetched_at",
+            )
         }
         with self._lock:
             self._player_mmr_cache[puuid] = (ts, clean)
@@ -1011,6 +1255,118 @@ class RiotLocalClient:
                     out[p] = cached
         return out
 
+    def _fetch_player_match_history(
+        self,
+        shard: str,
+        auth: dict[str, str],
+        puuid: str,
+        end_index: int = 20,
+    ) -> tuple[bool, list[dict[str, Any]]]:
+        """Fetch recent match IDs across all queues (single non-retried PD GET)."""
+        hist_status, hist_raw = self._pd_request_with_retry(
+            "GET",
+            f"https://pd.{shard}.a.pvp.net/match-history/v1/history/{puuid}?startIndex=0&endIndex={end_index}",
+            auth,
+            timeout=3.5,
+            retries=0,
+        )
+        if hist_status == 429:
+            with self._lock:
+                self._pd_backoff_until = max(self._pd_backoff_until, time.monotonic() + 1.5)
+            return False, []
+        if hist_status != 200 or not isinstance(hist_raw, dict):
+            return False, []
+        items: list[dict[str, Any]] = []
+        for item in (hist_raw.get("History") or [])[:end_index]:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("MatchID") or "").strip()
+            if not mid:
+                continue
+            items.append({
+                "match_id": mid,
+                "result": "",
+                "start_time": int(item.get("GameStartTime", 0) or 0),
+                "queue": str(item.get("QueueID") or "").strip().lower(),
+            })
+        return True, items
+
+    def _fetch_player_updates_only(
+        self,
+        shard: str,
+        auth: dict[str, str],
+        puuid: str,
+        *,
+        fetch_history_for_parties: bool = True,
+    ) -> dict[str, Any]:
+        """Retry competitiveupdates (without repeating /mmr/v1/players) for a player whose upd_ok was False."""
+        upd_status, upd_raw = self._pd_request_with_retry(
+            "GET",
+            f"https://pd.{shard}.a.pvp.net/mmr/v1/players/{puuid}/competitiveupdates?startIndex=0&endIndex=20&queue=competitive",
+            auth,
+            timeout=5.0,
+            retries=2,
+        )
+        updates_json = upd_raw if isinstance(upd_raw, dict) else {}
+        cur_sid = self.assets.current_season_id
+        form = []
+        recent_matches: list[dict[str, Any]] = []
+        last_rr_change = 0
+        matches = updates_json.get("Matches") or []
+        for idx, m in enumerate(matches[:20]):
+            if not isinstance(m, dict):
+                continue
+            mid = str(m.get("MatchID") or "").strip()
+            delta = int(m.get("RankedRatingEarned", 0) or 0)
+            res_code = "W" if delta > 0 else ("L" if delta < 0 else "D")
+            if mid:
+                recent_matches.append({
+                    "match_id": mid,
+                    "result": res_code,
+                    "start_time": int(m.get("MatchStartTime", 0) or 0),
+                    "queue": "competitive",
+                })
+            if idx < 5:
+                if idx == 0:
+                    last_rr_change = delta
+                map_info = self.assets.get_map(m.get("MapID"))
+                form.append({
+                    "result": res_code,
+                    "rr_delta": delta,
+                    "map": map_info["name"],
+                })
+
+        rescue_tier = 0
+        rescue_rr = 0
+        if matches and isinstance(matches[0], dict):
+            m0 = matches[0]
+            m_tier = int(m0.get("TierAfterUpdate", 0) or 0)
+            if m_tier in (1, 2):
+                m_tier = 0
+            m_rr = int(m0.get("RankedRatingAfterUpdate", 0) or 0)
+            m_sid = str(m0.get("SeasonID") or "").strip()
+            if m_tier >= 3 and (
+                not m_sid or _is_current_or_newer_season(m_sid, cur_sid, self.assets.get_season_order_index)
+            ):
+                rescue_tier = m_tier
+                rescue_rr = m_rr
+
+        history_ok = False
+        if fetch_history_for_parties and upd_status == 200 and not recent_matches:
+            history_ok, hist_matches = self._fetch_player_match_history(shard, auth, puuid, end_index=20)
+            if hist_matches:
+                recent_matches = hist_matches
+
+        return {
+            "form": form,
+            "last_rr_change": last_rr_change,
+            "recent_matches": recent_matches,
+            "upd_ok": upd_status == 200,
+            "history_ok": history_ok,
+            "rescue_tier": rescue_tier,
+            "rescue_rr": rescue_rr,
+        }
+
     def _fetch_player_mmr_and_form(
         self,
         shard: str,
@@ -1028,7 +1384,7 @@ class RiotLocalClient:
         )
         upd_status, upd_raw = self._pd_request_with_retry(
             "GET",
-            f"https://pd.{shard}.a.pvp.net/mmr/v1/players/{puuid}/competitiveupdates?startIndex=0&endIndex=6&queue=competitive",
+            f"https://pd.{shard}.a.pvp.net/mmr/v1/players/{puuid}/competitiveupdates?startIndex=0&endIndex=20&queue=competitive",
             auth,
             timeout=5.0,
             retries=2,
@@ -1044,17 +1400,22 @@ class RiotLocalClient:
         )
 
         form = []
-        recent_matches: list[dict[str, str]] = []
+        recent_matches: list[dict[str, Any]] = []
         last_rr_change = 0
         matches = updates_json.get("Matches") or []
-        for idx, m in enumerate(matches[:6]):
+        for idx, m in enumerate(matches[:20]):
             if not isinstance(m, dict):
                 continue
-            mid = str(m.get("MatchID") or "")
+            mid = str(m.get("MatchID") or "").strip()
             delta = int(m.get("RankedRatingEarned", 0) or 0)
             res_code = "W" if delta > 0 else ("L" if delta < 0 else "D")
             if mid:
-                recent_matches.append({"match_id": mid, "result": res_code})
+                recent_matches.append({
+                    "match_id": mid,
+                    "result": res_code,
+                    "start_time": int(m.get("MatchStartTime", 0) or 0),
+                    "queue": "competitive",
+                })
             if idx < 5:
                 if idx == 0:
                     last_rr_change = delta
@@ -1079,21 +1440,11 @@ class RiotLocalClient:
                 extracted["rr"] = m_rr
                 extracted["peak_tier"] = max(extracted["peak_tier"], m_tier)
 
+        history_ok = False
         if fetch_history_for_parties and upd_status == 200 and not recent_matches:
-            hist_status, hist_raw = self._pd_request_with_retry(
-                "GET",
-                f"https://pd.{shard}.a.pvp.net/match-history/v1/history/{puuid}?startIndex=0&endIndex=5",
-                auth,
-                timeout=3.5,
-                retries=0,
-            )
-            if hist_status == 200 and isinstance(hist_raw, dict):
-                for item in (hist_raw.get("History") or [])[:5]:
-                    if not isinstance(item, dict):
-                        continue
-                    mid = str(item.get("MatchID") or "")
-                    if mid:
-                        recent_matches.append({"match_id": mid, "result": ""})
+            history_ok, hist_matches = self._fetch_player_match_history(shard, auth, puuid, end_index=20)
+            if hist_matches:
+                recent_matches = hist_matches
 
         return {
             **extracted,
@@ -1102,6 +1453,7 @@ class RiotLocalClient:
             "recent_matches": recent_matches,
             "mmr_ok": mmr_status == 200,
             "upd_ok": upd_status == 200,
+            "history_ok": history_ok,
         }
 
     def get_diagnostics(self, settings: dict[str, Any]) -> dict[str, Any]:
@@ -1159,16 +1511,17 @@ class RiotLocalClient:
         puuid: str,
         headers: dict[str, str],
         fallback_party_id: str = "",
+        auth: dict[str, str] | None = None,
     ) -> dict[str, Any] | None:
         """Read-only lookup of the local player's current GLZ party and its members."""
         party_id = ""
         try:
-            res = self._remote_session.get(
-                f"{glz_base}/parties/v1/players/{puuid}",
-                headers=headers,
-                timeout=4,
-            )
-            if res.status_code == 200:
+            url = f"{glz_base}/parties/v1/players/{puuid}"
+            if auth is not None:
+                res = self._glz_get_with_retry(url, auth, timeout=4.0)
+            else:
+                res = self._remote_session.get(url, headers=headers, timeout=4)
+            if res is not None and res.status_code == 200:
                 party_id = str(res.json().get("CurrentPartyID") or "")
         except Exception:
             party_id = ""
@@ -1179,12 +1532,12 @@ class RiotLocalClient:
             return None
 
         try:
-            p_res = self._remote_session.get(
-                f"{glz_base}/parties/v1/parties/{party_id}",
-                headers=headers,
-                timeout=4,
-            )
-            if p_res.status_code == 200:
+            p_url = f"{glz_base}/parties/v1/parties/{party_id}"
+            if auth is not None:
+                p_res = self._glz_get_with_retry(p_url, auth, timeout=4.0)
+            else:
+                p_res = self._remote_session.get(p_url, headers=headers, timeout=4)
+            if p_res is not None and p_res.status_code == 200:
                 data = p_res.json()
                 if isinstance(data, dict):
                     return data
@@ -1243,6 +1596,7 @@ class RiotLocalClient:
             puuid,
             headers,
             fallback_party_id=own_pres.get("party_id") or "",
+            auth=auth,
         )
         own_party_puuids: set[str] = set()
         party_tier_hints: dict[str, int] = {}
@@ -1365,6 +1719,94 @@ class RiotLocalClient:
             return 10.0
         return 25.0
 
+    def _collect_candidate_party_match_ids(
+        self,
+        ordered_puuids: list[str],
+        bucket: dict[str, dict[str, Any]],
+        team_by_puuid: dict[str, str],
+        own_party_puuids: set[str],
+        now: float,
+    ) -> list[str]:
+        """Find unverified shared match IDs among same-team non-own-party players."""
+        team_members: dict[str, list[str]] = {}
+        for p in ordered_puuids:
+            if not p or p in own_party_puuids:
+                continue
+            tid = str(team_by_puuid.get(p) or "")
+            if tid:
+                team_members.setdefault(tid, []).append(p)
+
+        with self._lock:
+            party_cache = dict(self._match_party_cache)
+            retry_after = dict(self._match_detail_retry_after)
+
+        mid_teammates: dict[str, set[str]] = {}
+        mid_max_ts: dict[str, int] = {}
+        for members in team_members.values():
+            if len(members) < 2:
+                continue
+            for i in range(len(members)):
+                a = members[i]
+                rec_a = (bucket.get(a) or {}).get("recent_matches") or []
+                if not rec_a:
+                    continue
+                map_a = {
+                    str(r.get("match_id") or ""): str(r.get("result") or "")
+                    for r in rec_a
+                    if isinstance(r, dict) and r.get("match_id")
+                }
+                ts_a = {
+                    str(r.get("match_id") or ""): int(r.get("start_time", 0) or 0)
+                    for r in rec_a
+                    if isinstance(r, dict) and r.get("match_id")
+                }
+                for j in range(i + 1, len(members)):
+                    b = members[j]
+                    rec_b = (bucket.get(b) or {}).get("recent_matches") or []
+                    if not rec_b:
+                        continue
+                    map_b = {
+                        str(r.get("match_id") or ""): str(r.get("result") or "")
+                        for r in rec_b
+                        if isinstance(r, dict) and r.get("match_id")
+                    }
+                    ts_b = {
+                        str(r.get("match_id") or ""): int(r.get("start_time", 0) or 0)
+                        for r in rec_b
+                        if isinstance(r, dict) and r.get("match_id")
+                    }
+                    union_mids = set(map_a) | set(map_b)
+                    already_verified_same = False
+                    for mid in union_mids:
+                        summary = party_cache.get(mid)
+                        if not summary:
+                            continue
+                        p_map = summary.get("players") or {}
+                        pa = p_map.get(a)
+                        pb = p_map.get(b)
+                        if pa and pb and pa.get("party_id") and pa["party_id"] == pb.get("party_id"):
+                            already_verified_same = True
+                            break
+                    if already_verified_same:
+                        continue
+                    for mid in map_a:
+                        if mid not in map_b:
+                            continue
+                        if not _results_compatible(map_a[mid], map_b[mid]):
+                            continue
+                        if mid in party_cache or retry_after.get(mid, 0.0) > now:
+                            continue
+                        mid_teammates.setdefault(mid, set()).update((a, b))
+                        st = max(ts_a.get(mid, 0), ts_b.get(mid, 0))
+                        if st > mid_max_ts.get(mid, 0):
+                            mid_max_ts[mid] = st
+
+        return sorted(
+            mid_teammates.keys(),
+            key=lambda m: (len(mid_teammates[m]), mid_max_ts.get(m, 0)),
+            reverse=True,
+        )
+
     def _enrich_players(
         self,
         match_id: str,
@@ -1378,6 +1820,8 @@ class RiotLocalClient:
         self_puuid: str = "",
         fetch_history_for_parties: bool = True,
         time_budget_sec: float = 6.5,
+        team_by_puuid: dict[str, str] | None = None,
+        own_party_puuids: set[str] | None = None,
     ) -> dict[str, dict[str, Any]]:
         ordered_puuids = [p for p in dict.fromkeys(puuids) if p]
         if self_puuid and self_puuid in ordered_puuids:
@@ -1387,14 +1831,31 @@ class RiotLocalClient:
         match_lock = self._get_match_lock(match_id)
 
         with match_lock:
-            now = time.monotonic()
+            started_at = time.monotonic()
+            now = started_at
             is_party = match_id.startswith("party:")
             party_ttl = 120.0
+            team_map = {str(k): str(v or "") for k, v in (team_by_puuid or {}).items() if k}
+            own_set = set(own_party_puuids or ())
+            phase2_enabled = bool(fetch_history_for_parties and team_map and not is_party)
+            team_counts: dict[str, int] = {}
+            if phase2_enabled:
+                for p in ordered_puuids:
+                    tid = team_map.get(p, "")
+                    if tid and p not in own_set:
+                        team_counts[tid] = team_counts.get(tid, 0) + 1
+            party_eligible_puuids = [
+                p
+                for p in ordered_puuids
+                if phase2_enabled and p not in own_set and team_counts.get(team_map.get(p, ""), 0) >= 2
+            ]
 
             with self._lock:
                 cached = self._match_player_cache.setdefault(match_id, {})
                 need_mmr: list[str] = []
+                need_upd: list[str] = []
                 need_names: list[str] = []
+                need_history_pre: list[str] = []
                 for p in ordered_puuids:
                     entry = cached.get(p)
                     if entry is None:
@@ -1402,10 +1863,13 @@ class RiotLocalClient:
                         need_names.append(p)
                         continue
                     mmr_retry_after = float(entry.get("mmr_retry_after", entry.get("retry_after", 0.0)) or 0.0)
+                    upd_retry_after = float(entry.get("upd_retry_after", 0.0) or 0.0)
                     name_retry_after = float(entry.get("name_retry_after", entry.get("retry_after", 0.0)) or 0.0)
                     expired_party = is_party and (now - float(entry.get("fetched_at", 0.0) or 0.0) > party_ttl)
                     if (entry.get("mmr_ok") is False and now >= mmr_retry_after) or expired_party:
                         need_mmr.append(p)
+                    elif entry.get("mmr_ok") is True and entry.get("upd_ok") is False and now >= upd_retry_after:
+                        need_upd.append(p)
                     incog_needs_lookup = (
                         p in incog_set
                         and can_reveal_henrik
@@ -1413,9 +1877,24 @@ class RiotLocalClient:
                     )
                     if (entry.get("name_ok") is False or incog_needs_lookup) and now >= name_retry_after:
                         need_names.append(p)
+                    if (
+                        p in party_eligible_puuids
+                        and entry.get("upd_ok") is not False
+                        and entry.get("history_ok") is not True
+                        and now >= float(entry.get("history_retry_after", 0.0) or 0.0)
+                    ):
+                        need_history_pre.append(p)
+                cached_snapshot = {k: dict(v) for k, v in cached.items()}
+                backoff_ok_pre = self._pd_backoff_until <= now
 
-                if not need_mmr and not need_names:
-                    return {k: dict(v) for k, v in cached.items()}
+            cand_mids_pre = (
+                self._collect_candidate_party_match_ids(ordered_puuids, cached_snapshot, team_map, own_set, now)
+                if (phase2_enabled and backoff_ok_pre)
+                else []
+            )
+            can_phase2_pre = bool(phase2_enabled and backoff_ok_pre and (need_history_pre or cand_mids_pre))
+            if not need_mmr and not need_names and not need_upd and not can_phase2_pre:
+                return cached_snapshot
 
             names = self._fetch_names(shard, auth, need_names) if need_names else {}
             unresolved_incog = [p for p in need_names if p not in names and p in incog_set]
@@ -1479,6 +1958,32 @@ class RiotLocalClient:
                 finally:
                     pool.shutdown(wait=False, cancel_futures=True)
 
+            upd_results: dict[str, dict[str, Any]] = {}
+            rem_after_mmr = float(time_budget_sec) - (time.monotonic() - started_at)
+            if need_upd and rem_after_mmr >= 0.5:
+                upd_pool = ThreadPoolExecutor(max_workers=min(3, len(need_upd)))
+                try:
+                    upd_futs = {
+                        p: upd_pool.submit(
+                            self._fetch_player_updates_only,
+                            shard,
+                            auth,
+                            p,
+                            fetch_history_for_parties=fetch_history_for_parties,
+                        )
+                        for p in need_upd
+                    }
+                    _, upd_pending = futures_wait(upd_futs.values(), timeout=max(0.5, rem_after_mmr))
+                    for p, fut in upd_futs.items():
+                        if fut in upd_pending:
+                            continue
+                        try:
+                            upd_results[p] = fut.result(timeout=0.05)
+                        except Exception:
+                            upd_results[p] = {"upd_ok": False, "history_ok": False, "recent_matches": []}
+                finally:
+                    upd_pool.shutdown(wait=False, cancel_futures=True)
+
             with self._lock:
                 while len(self._match_player_cache) > 4:
                     oldest = next((k for k in self._match_player_cache if k != match_id), None)
@@ -1503,9 +2008,14 @@ class RiotLocalClient:
                     "mmr_retry_after",
                     "name_retry_count",
                     "name_retry_after",
+                    "upd_retry_count",
+                    "upd_retry_after",
+                    "history_ok",
+                    "history_retry_count",
+                    "history_retry_after",
                     "fetched_at",
                 )
-                for p in set(need_names) | set(need_mmr):
+                for p in set(need_names) | set(need_mmr) | set(need_upd):
                     prev = bucket.get(p) or {}
                     cached_global_name = self._name_cache.get(p)
                     if p in names:
@@ -1572,6 +2082,60 @@ class RiotLocalClient:
                         merged_mmr = {k: v for k, v in prev.items() if k not in meta_keys}
                         mmr_ok = bool(prev.get("mmr_ok", True))
 
+                    upd_ok = bool(merged_mmr.get("upd_ok", prev.get("upd_ok", True)))
+                    history_ok = bool(prev.get("history_ok", False))
+                    history_retry_count = int(prev.get("history_retry_count", 0) or 0)
+                    history_retry_after = float(prev.get("history_retry_after", 0.0) or 0.0)
+
+                    if p in mmr_results:
+                        new_mmr = mmr_results[p]
+                        merged_mmr["recent_matches"] = _merge_recent_matches(
+                            prev.get("recent_matches") or [],
+                            merged_mmr.get("recent_matches") or [],
+                        )
+                        if new_mmr.get("history_ok"):
+                            history_ok = True
+                            history_retry_count = 0
+                            history_retry_after = 0.0
+                        if new_mmr.get("upd_ok") is False:
+                            upd_retry_count = int(prev.get("upd_retry_count", 0) or 0) + 1
+                            upd_retry_after = done_at + self._retry_backoff_seconds(upd_retry_count)
+                            upd_ok = False
+                        else:
+                            upd_retry_count = 0
+                            upd_retry_after = 0.0
+                            upd_ok = True
+                    elif p in upd_results:
+                        u_res = upd_results[p]
+                        if u_res.get("upd_ok"):
+                            merged_mmr["form"] = u_res.get("form") or []
+                            merged_mmr["last_rr_change"] = int(u_res.get("last_rr_change", 0) or 0)
+                            merged_mmr["recent_matches"] = _merge_recent_matches(
+                                prev.get("recent_matches") or [],
+                                u_res.get("recent_matches") or [],
+                            )
+                            if int(merged_mmr.get("current_tier", 0) or 0) == 0 and int(u_res.get("rescue_tier", 0) or 0) >= 3:
+                                rt = int(u_res["rescue_tier"])
+                                merged_mmr["current_tier"] = rt
+                                merged_mmr["rr"] = int(u_res.get("rescue_rr", 0) or 0)
+                                merged_mmr["peak_tier"] = max(int(merged_mmr.get("peak_tier", 0) or 0), rt)
+                            upd_ok = True
+                            upd_retry_count = 0
+                            upd_retry_after = 0.0
+                            if u_res.get("history_ok"):
+                                history_ok = True
+                                history_retry_count = 0
+                                history_retry_after = 0.0
+                        else:
+                            upd_ok = False
+                            upd_retry_count = int(prev.get("upd_retry_count", 0) or 0) + 1
+                            upd_retry_after = done_at + self._retry_backoff_seconds(upd_retry_count)
+                    else:
+                        upd_retry_count = int(prev.get("upd_retry_count", 0) or 0)
+                        upd_retry_after = float(prev.get("upd_retry_after", 0.0) or 0.0)
+
+                    merged_mmr["upd_ok"] = upd_ok
+
                     if p in mmr_deferred:
                         # Budget-deferred players should be picked up immediately on the next poll
                         mmr_retry_count = int(prev.get("mmr_retry_count", prev.get("retry_count", 0)) or 0)
@@ -1613,15 +2177,123 @@ class RiotLocalClient:
                         "tag": gtag,
                         "name_ok": name_ok,
                         "mmr_ok": mmr_ok,
+                        "upd_ok": upd_ok,
+                        "history_ok": history_ok,
                         "retry_count": mmr_retry_count,
                         "retry_after": mmr_retry_after,
                         "mmr_retry_count": mmr_retry_count,
                         "mmr_retry_after": mmr_retry_after,
+                        "upd_retry_count": upd_retry_count,
+                        "upd_retry_after": upd_retry_after,
+                        "history_retry_count": history_retry_count,
+                        "history_retry_after": history_retry_after,
                         "name_retry_count": name_retry_count,
                         "name_retry_after": name_retry_after,
                         "fetched_at": done_at,
                     }
-                return {k: dict(v) for k, v in bucket.items()}
+                bucket_snapshot = {k: dict(v) for k, v in bucket.items()}
+
+            if not phase2_enabled or mmr_deferred:
+                return bucket_snapshot
+
+            # Phase 2a: All-queue match history for party-eligible teammates/enemies
+            now2 = time.monotonic()
+            rem2 = float(time_budget_sec) - (now2 - started_at)
+            if rem2 >= 1.2 and self._pd_backoff_until <= now2:
+                need_hist = [
+                    p
+                    for p in party_eligible_puuids
+                    if bucket_snapshot.get(p) is not None
+                    and bucket_snapshot[p].get("upd_ok") is not False
+                    and bucket_snapshot[p].get("history_ok") is not True
+                    and now2 >= float(bucket_snapshot[p].get("history_retry_after", 0.0) or 0.0)
+                ]
+                h_batch = need_hist[:4]
+                if h_batch:
+                    h_pool = ThreadPoolExecutor(max_workers=min(2, len(h_batch)))
+                    h_results: dict[str, tuple[bool, list[dict[str, Any]]]] = {}
+                    try:
+                        h_futs = {
+                            p: h_pool.submit(self._fetch_player_match_history, shard, auth, p, 20)
+                            for p in h_batch
+                        }
+                        _, h_pending = futures_wait(h_futs.values(), timeout=min(rem2, 3.0))
+                        for p, fut in h_futs.items():
+                            if fut in h_pending:
+                                continue
+                            try:
+                                h_results[p] = fut.result(timeout=0.05)
+                            except Exception:
+                                h_results[p] = (False, [])
+                    finally:
+                        h_pool.shutdown(wait=False, cancel_futures=True)
+                    if h_results:
+                        h_done_at = time.monotonic()
+                        with self._lock:
+                            bucket = self._match_player_cache.setdefault(match_id, {})
+                            for p, (ok, items) in h_results.items():
+                                ent = bucket.get(p)
+                                if not ent:
+                                    continue
+                                if ok:
+                                    ent["recent_matches"] = _merge_recent_matches(ent.get("recent_matches") or [], items)
+                                    ent["history_ok"] = True
+                                    ent["history_retry_count"] = 0
+                                    ent["history_retry_after"] = 0.0
+                                else:
+                                    cnt = int(ent.get("history_retry_count", 0) or 0) + 1
+                                    ent["history_retry_count"] = cnt
+                                    ent["history_retry_after"] = h_done_at + self._retry_backoff_seconds(cnt)
+                            bucket_snapshot = {k: dict(v) for k, v in bucket.items()}
+
+            # Phase 2b: Verify exact partyId via match-details for shared matches
+            now3 = time.monotonic()
+            rem3 = float(time_budget_sec) - (now3 - started_at)
+            if rem3 >= 1.0 and self._pd_backoff_until <= now3:
+                cand_mids = self._collect_candidate_party_match_ids(
+                    ordered_puuids,
+                    bucket_snapshot,
+                    team_map,
+                    own_set,
+                    now3,
+                )
+                d_batch = cand_mids[:3]
+                if d_batch:
+                    headers = self._riot_headers(auth)
+                    d_pool = ThreadPoolExecutor(max_workers=min(2, len(d_batch)))
+                    d_results: dict[str, dict[str, Any] | None] = {}
+                    try:
+                        d_futs = {
+                            mid: d_pool.submit(self._get_cached_match_detail, mid, shard, headers, auth)
+                            for mid in d_batch
+                        }
+                        _, d_pending = futures_wait(d_futs.values(), timeout=min(rem3, 3.5))
+                        for mid, fut in d_futs.items():
+                            if fut in d_pending:
+                                continue
+                            try:
+                                d_results[mid] = fut.result(timeout=0.05)
+                            except Exception:
+                                d_results[mid] = None
+                    finally:
+                        d_pool.shutdown(wait=False, cancel_futures=True)
+                    saw_detail = False
+                    fail_until = time.monotonic() + 20.0
+                    for mid, detail in d_results.items():
+                        if isinstance(detail, dict):
+                            if self._record_match_detail_parties(detail, persist=False) is not None:
+                                saw_detail = True
+                        else:
+                            with self._lock:
+                                self._match_detail_retry_after[mid] = fail_until
+                                while len(self._match_detail_retry_after) > 200:
+                                    oldest = next(iter(self._match_detail_retry_after))
+                                    self._match_detail_retry_after.pop(oldest, None)
+                    if saw_detail:
+                        with self._lock:
+                            self._save_premade_disk_cache_locked()
+                            self._save_name_disk_cache_locked()
+            return bucket_snapshot
 
     def _assign_party_groups(
         self,
@@ -1631,8 +2303,10 @@ class RiotLocalClient:
         enriched: dict[str, dict[str, Any]] | None = None,
         own_party_puuids: set[str] | None = None,
         same_team_id: str = "",
+        match_party_cache: dict[str, dict[str, Any]] | None = None,
+        known_premades: dict[tuple[str, str], dict[str, Any]] | None = None,
     ) -> dict[str, dict[str, Any]]:
-        """Detect parties across own GLZ party, chat presences, and same-team recent match overlap."""
+        """Detect parties across own GLZ party, chat presences, match-details partyId, history, and known premades."""
         unique_puuids: list[str] = []
         team_by_pid: dict[str, str] = {}
         for pl in players:
@@ -1643,6 +2317,14 @@ class RiotLocalClient:
 
         if not unique_puuids:
             return {}
+
+        if match_party_cache is None or known_premades is None:
+            with self._lock:
+                party_cache = dict(self._match_party_cache) if match_party_cache is None else match_party_cache
+                premades_map = dict(self._known_premades) if known_premades is None else known_premades
+        else:
+            party_cache = match_party_cache
+            premades_map = known_premades
 
         parent = {p: p for p in unique_puuids}
         comp_size = {p: 1 for p in unique_puuids}
@@ -1657,8 +2339,6 @@ class RiotLocalClient:
         def union(a: str, b: str, likely: bool = False) -> None:
             ra, rb = find(a), find(b)
             if ra == rb:
-                if likely:
-                    has_likely[ra] = True
                 return
             if comp_size[ra] < comp_size[rb]:
                 ra, rb = rb, ra
@@ -1678,7 +2358,7 @@ class RiotLocalClient:
         by_pres_party: dict[str, list[str]] = {}
         for pid in unique_puuids:
             pres = all_presences.get(pid) or {}
-            party_id = str(pres.get("party_id") or "")
+            party_id = _clean_party_id(pres.get("party_id"))
             if party_id:
                 by_pres_party.setdefault(party_id, []).append(pid)
         for _, members in by_pres_party.items():
@@ -1687,21 +2367,28 @@ class RiotLocalClient:
                 for m in members[1:]:
                     union(head, m, likely=False)
 
-        # Signal C: Same-team recent match co-occurrence for teammates & enemies
-        if enriched:
+        # Signal C & D: Same-team match-details partyId verification, recent match overlap, and known premades
+        if enriched or party_cache or premades_map:
+            enr = enriched or {}
+            now_sec = time.time()
+            now_ms = int(now_sec * 1000)
             n_u = len(unique_puuids)
             for i in range(n_u):
                 a = unique_puuids[i]
                 tid_a = team_by_pid.get(a, "")
                 if not tid_a or a in own_set:
                     continue
-                rec_a = (enriched.get(a) or {}).get("recent_matches") or []
-                if not rec_a:
-                    continue
-                map_a = {r["match_id"]: r.get("result", "") for r in rec_a if r.get("match_id")}
-                if not map_a:
-                    continue
-                pres_party_a = str((all_presences.get(a) or {}).get("party_id") or "")
+                rec_a = (enr.get(a) or {}).get("recent_matches") or []
+                map_a: dict[str, str] = {}
+                pos_a: dict[str, int] = {}
+                for idx, r in enumerate(rec_a):
+                    if not isinstance(r, dict):
+                        continue
+                    mid = str(r.get("match_id") or "")
+                    if mid and mid not in map_a:
+                        map_a[mid] = str(r.get("result") or "")
+                        pos_a[mid] = idx
+                pres_party_a = _clean_party_id((all_presences.get(a) or {}).get("party_id"))
 
                 for j in range(i + 1, n_u):
                     b = unique_puuids[j]
@@ -1709,28 +2396,85 @@ class RiotLocalClient:
                         continue
                     if find(a) == find(b):
                         continue
-                    pres_party_b = str((all_presences.get(b) or {}).get("party_id") or "")
+                    pres_party_b = _clean_party_id((all_presences.get(b) or {}).get("party_id"))
                     if pres_party_a and pres_party_b and pres_party_a != pres_party_b:
                         continue
-                    rec_b = (enriched.get(b) or {}).get("recent_matches") or []
-                    if not rec_b:
-                        continue
-                    map_b = {r["match_id"]: r.get("result", "") for r in rec_b if r.get("match_id")}
-                    shared = [
-                        mid for mid in map_a
-                        if mid in map_b and (not map_a[mid] or not map_b[mid] or map_a[mid] == map_b[mid])
-                    ]
-                    if len(shared) >= 2:
+                    rec_b = (enr.get(b) or {}).get("recent_matches") or []
+                    map_b: dict[str, str] = {}
+                    pos_b: dict[str, int] = {}
+                    for idx, r in enumerate(rec_b):
+                        if not isinstance(r, dict):
+                            continue
+                        mid = str(r.get("match_id") or "")
+                        if mid and mid not in map_b:
+                            map_b[mid] = str(r.get("result") or "")
+                            pos_b[mid] = idx
+
+                    verified_mids_for_pair: set[str] = set()
+                    verified_same = 0
+                    verified_same_recent = False
+                    latest_match_verified_diff = False
+                    for mid in set(map_a) | set(map_b):
+                        summary = party_cache.get(mid)
+                        if not summary:
+                            continue
+                        p_map = summary.get("players") or {}
+                        pa = p_map.get(a)
+                        pb = p_map.get(b)
+                        if not (pa and pb):
+                            continue
+                        verified_mids_for_pair.add(mid)
+                        pid_a = _clean_party_id(pa.get("party_id"))
+                        pid_b = _clean_party_id(pb.get("party_id"))
+                        tm_a = str(pa.get("team_id") or "")
+                        tm_b = str(pb.get("team_id") or "")
+                        if pid_a and pid_b and pid_a == pid_b and (not tm_a or not tm_b or tm_a == tm_b):
+                            verified_same += 1
+                            gs_ms = int(summary.get("game_start_ms", 0) or 0)
+                            ia = pos_a.get(mid)
+                            ib = pos_b.get(mid)
+                            if (
+                                (ia is not None and ia < 3)
+                                or (ib is not None and ib < 3)
+                                or gs_ms == 0
+                                or (now_ms - gs_ms) <= 12 * 3600 * 1000
+                            ):
+                                verified_same_recent = True
+                        elif (pid_a and pid_b and pid_a != pid_b) or (tm_a and tm_b and tm_a != tm_b):
+                            if pos_a.get(mid) == 0 or pos_b.get(mid) == 0:
+                                latest_match_verified_diff = True
+
+                    edge_likely: bool | None = None
+                    if verified_same >= 2 or (verified_same == 1 and verified_same_recent):
                         edge_likely = False
-                    elif (
-                        rec_a[0].get("match_id")
-                        and rec_a[0]["match_id"] == rec_b[0].get("match_id")
-                        and rec_a[0]["match_id"] in shared
-                    ):
+                    elif verified_same == 1:
                         edge_likely = True
                     else:
-                        continue
+                        unverified_shared = [
+                            mid
+                            for mid in map_a
+                            if mid in map_b
+                            and mid not in verified_mids_for_pair
+                            and _results_compatible(map_a[mid], map_b[mid])
+                        ]
+                        if len(unverified_shared) >= 2:
+                            edge_likely = False
+                        elif (
+                            len(unverified_shared) == 1
+                            and rec_a
+                            and rec_b
+                            and rec_a[0].get("match_id")
+                            and rec_a[0]["match_id"] == rec_b[0].get("match_id")
+                            and rec_a[0]["match_id"] in unverified_shared
+                        ):
+                            edge_likely = True
+                        elif not latest_match_verified_diff and premades_map:
+                            kp = premades_map.get((a, b) if a < b else (b, a))
+                            if kp and (now_sec - float(kp.get("ts", 0.0) or 0.0)) <= 14 * 86400.0:
+                                edge_likely = True
 
+                    if edge_likely is None:
+                        continue
                     if comp_size[find(a)] + comp_size[find(b)] > 5:
                         continue
                     union(a, b, likely=edge_likely)
@@ -2276,6 +3020,17 @@ class RiotLocalClient:
         )
         queue_id = mode_meta["mode_id"]
 
+        team_by_puuid = (
+            {
+                str(p.get("Subject") or ""): str(p.get("TeamID") or "")
+                for p in players
+                if p.get("Subject")
+                and not bool(p.get("IsCoach", False))
+                and str(p.get("TeamID") or "").lower() not in _NON_PLAYING_TEAM_IDS
+            }
+            if mode_meta["layout"] != "ffa"
+            else None
+        )
         enriched = self._enrich_players(
             match_id,
             puuids,
@@ -2286,6 +3041,8 @@ class RiotLocalClient:
             henrik_api_key=henrik_api_key,
             self_puuid=self_puuid,
             fetch_history_for_parties=(mode_meta["layout"] != "ffa"),
+            team_by_puuid=team_by_puuid,
+            own_party_puuids=own_party_puuids,
         )
         self._apply_presence_name_fallbacks(enriched, puuids, all_presences)
         tier_hints = self._merge_tier_hints(all_presences, party_tier_hints)
@@ -2461,6 +3218,8 @@ class RiotLocalClient:
             reveal_hidden_names=reveal_hidden_names,
             henrik_api_key=henrik_api_key,
             self_puuid=self_puuid,
+            team_by_puuid={p: team_id for p in puuids},
+            own_party_puuids=own_party_puuids,
         )
         self._apply_presence_name_fallbacks(enriched, puuids, all_presences)
         tier_hints = self._merge_tier_hints(all_presences, party_tier_hints)
@@ -2549,7 +3308,10 @@ class RiotLocalClient:
         headers: dict[str, str],
         auth: dict[str, str] | None = None,
     ) -> dict[str, Any] | None:
-        cache_file = self._match_disk_cache_dir / f"{match_id}.json"
+        safe_mid = re.sub(r"[^A-Za-z0-9_.-]", "_", str(match_id or ""))
+        if not safe_mid:
+            return None
+        cache_file = self._match_disk_cache_dir / f"{safe_mid}.json"
         if cache_file.exists():
             try:
                 return json.loads(cache_file.read_text(encoding="utf-8"))
@@ -2674,6 +3436,13 @@ class RiotLocalClient:
                         match_details.append(d)
                 except Exception:
                     pass
+
+        if match_details:
+            for d in match_details:
+                self._record_match_detail_parties(d, persist=False)
+            with self._lock:
+                self._save_premade_disk_cache_locked()
+                self._save_name_disk_cache_locked()
 
         missing_name_puuids: list[str] = []
         seen_missing: set[str] = set()

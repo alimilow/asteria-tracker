@@ -4111,5 +4111,333 @@ class TestStabilityAndOfflineResilience(unittest.TestCase):
                 self.assertEqual(calls_401, 1)
 
 
+class TestPartyDetectionImprovements(unittest.TestCase):
+    def test_fetch_own_party_refreshes_401_and_retries(self) -> None:
+        from asteria.riot_client import LockfileInfo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = AssetsService(cache_dir=tmp)
+            rc = RiotLocalClient(assets)
+            rc._active_lockfile = LockfileInfo("Riot Client", 1, 1234, "pwd", "https")
+            auth = {"access_token": "expired-tok", "entitlement_token": "ent", "puuid": "p_self"}
+            seen_auth: list[str] = []
+
+            def fake_glz_get(url, headers=None, timeout=None):
+                seen_auth.append((headers or {}).get("Authorization", ""))
+                if len(seen_auth) == 1:
+                    return _FakeResponse(401)
+                if "/parties/v1/players/" in url:
+                    return _FakeResponse(200, {"CurrentPartyID": "party-401-ok"})
+                if "/parties/v1/parties/party-401-ok" in url:
+                    return _FakeResponse(
+                        200,
+                        {"ID": "party-401-ok", "Members": [{"Subject": "p_self"}, {"Subject": "p_mate"}]},
+                    )
+                return _FakeResponse(404)
+
+            with patch.object(
+                rc,
+                "get_local_auth",
+                return_value={"access_token": "fresh-tok", "entitlement_token": "ent2", "puuid": "p_self"},
+            ), patch.object(rc._remote_session, "get", side_effect=fake_glz_get):
+                party = rc._fetch_own_party(
+                    "https://glz-latam-1.na.a.pvp.net",
+                    "p_self",
+                    rc._riot_headers(auth),
+                    auth=auth,
+                )
+
+            assert party is not None
+            self.assertEqual(party["ID"], "party-401-ok")
+            self.assertEqual([m["Subject"] for m in party["Members"]], ["p_self", "p_mate"])
+            self.assertEqual(seen_auth[0], "Bearer expired-tok")
+            self.assertEqual(seen_auth[1], "Bearer fresh-tok")
+            self.assertEqual(auth["access_token"], "fresh-tok")
+
+    def test_expanded_history_window_and_draw_zero_rr_compatibility(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = AssetsService(cache_dir=tmp)
+            rc = RiotLocalClient(assets)
+            auth = {"access_token": "tok", "entitlement_token": "ent", "puuid": "p1"}
+            seen_urls: list[str] = []
+            now_ms = int(time.time() * 1000)
+
+            def fake_req(method, url, **kwargs):
+                seen_urls.append(url)
+                if "/competitiveupdates" in url:
+                    return _FakeResponse(
+                        200,
+                        {
+                            "Matches": [
+                                {
+                                    "MatchID": f"m-{i}",
+                                    "RankedRatingEarned": 15 if i % 2 == 0 else -12,
+                                    "MatchStartTime": now_ms - i * 3600 * 1000,
+                                    "MapID": "/Game/Maps/Ascent/Ascent",
+                                }
+                                for i in range(20)
+                            ]
+                        },
+                    )
+                if "/mmr/v1/players/" in url:
+                    return _FakeResponse(200, {})
+                return _FakeResponse(404)
+
+            with patch.object(rc._remote_session, "request", side_effect=fake_req):
+                res = rc._fetch_player_mmr_and_form("na", auth, "p1")
+
+            self.assertTrue(any("endIndex=20" in u for u in seen_urls if "/competitiveupdates" in u))
+            self.assertEqual(len(res["recent_matches"]), 20)
+            self.assertEqual(len(res["form"]), 5)
+            self.assertEqual(res["recent_matches"][0]["queue"], "competitive")
+            self.assertGreater(res["recent_matches"][0]["start_time"], 0)
+
+            # Draw (+2 RR = W vs 0 RR = D) and demotion shield (-18 RR = L vs 0 RR = D) match; W vs L does not
+            players = [
+                {"Subject": "e0", "TeamID": "Red"},
+                {"Subject": "e1", "TeamID": "Red"},
+                {"Subject": "e2", "TeamID": "Red"},
+                {"Subject": "e3", "TeamID": "Red"},
+                {"Subject": "e4", "TeamID": "Red"},
+                {"Subject": "e5", "TeamID": "Red"},
+            ]
+            enriched = {
+                "e0": {"recent_matches": [{"match_id": "draw-1", "result": "W"}]},
+                "e1": {"recent_matches": [{"match_id": "draw-1", "result": "D"}]},
+                "e2": {"recent_matches": [{"match_id": "shield-1", "result": "L"}]},
+                "e3": {"recent_matches": [{"match_id": "shield-1", "result": "D"}]},
+                "e4": {"recent_matches": [{"match_id": "wl-1", "result": "W"}]},
+                "e5": {"recent_matches": [{"match_id": "wl-1", "result": "L"}]},
+            }
+            groups = rc._assign_party_groups(players, {}, enriched=enriched, match_party_cache={}, known_premades={})
+            self.assertEqual(groups["e0"]["group"], groups["e1"]["group"])
+            self.assertEqual(groups["e2"]["group"], groups["e3"]["group"])
+            self.assertNotIn("e4", groups)
+            self.assertNotIn("e5", groups)
+
+    def test_enrich_players_retries_upd_ok_false_without_repeating_mmr(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = AssetsService(cache_dir=tmp)
+            rc = RiotLocalClient(assets)
+            auth = {"access_token": "tok", "entitlement_token": "ent", "puuid": "p1"}
+            fake_clock = [200.0]
+            mmr_calls: list[str] = []
+            upd_calls: list[str] = []
+
+            def fake_mmr(shard, auth_arg, puuid):
+                mmr_calls.append(puuid)
+                return {
+                    **extract_peak_tier(None),
+                    "current_tier": 20,
+                    "peak_tier": 21,
+                    "rr": 50,
+                    "form": [],
+                    "last_rr_change": 0,
+                    "recent_matches": [],
+                    "mmr_ok": True,
+                    "upd_ok": False,
+                    "history_ok": False,
+                }
+
+            def fake_upd_only(shard, auth_arg, puuid, *, fetch_history_for_parties=True):
+                upd_calls.append(puuid)
+                return {
+                    "form": [{"result": "W", "rr_delta": 18, "map": "Ascent"}],
+                    "last_rr_change": 18,
+                    "recent_matches": [{"match_id": "m-recovered", "result": "W", "start_time": 123, "queue": "competitive"}],
+                    "upd_ok": True,
+                    "history_ok": False,
+                    "rescue_tier": 0,
+                    "rescue_rr": 0,
+                }
+
+            with patch("asteria.riot_client.time.monotonic", side_effect=lambda: fake_clock[0]), patch.object(
+                rc, "_fetch_names", return_value={"p1": ("User1", "LAT")}
+            ), patch.object(rc, "_fetch_player_mmr_and_form", side_effect=fake_mmr), patch.object(
+                rc, "_fetch_player_updates_only", side_effect=fake_upd_only
+            ):
+                first = rc._enrich_players("m-upd-retry", ["p1"], "na", auth)
+                self.assertTrue(first["p1"]["mmr_ok"])
+                self.assertFalse(first["p1"]["upd_ok"])
+                self.assertEqual(first["p1"]["recent_matches"], [])
+
+                fake_clock[0] = 202.0
+                rc._enrich_players("m-upd-retry", ["p1"], "na", auth)
+                self.assertEqual(len(upd_calls), 0)
+
+                fake_clock[0] = 206.0
+                second = rc._enrich_players("m-upd-retry", ["p1"], "na", auth)
+                self.assertEqual(len(mmr_calls), 1)
+                self.assertEqual(len(upd_calls), 1)
+                self.assertTrue(second["p1"]["upd_ok"])
+                self.assertEqual(second["p1"]["current_tier"], 20)
+                self.assertEqual(second["p1"]["recent_matches"][0]["match_id"], "m-recovered")
+
+    def test_match_details_party_id_confirmation_rejection_and_trio_rescue(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = AssetsService(cache_dir=tmp)
+            rc = RiotLocalClient(assets)
+            now_ms = int(time.time() * 1000)
+
+            # Confirm non-latest shared match as duo, reject false-positive latest shared match, rescue 3rd trio member
+            rc._record_match_detail_parties({
+                "matchInfo": {"matchId": "m-old-duo", "gameStartMillis": now_ms - 3600 * 1000, "queueID": "competitive"},
+                "players": [
+                    {"subject": "a0", "teamId": "Blue", "partyId": "pid-duo", "gameName": "OldA", "tagLine": "1"},
+                    {"subject": "a1", "teamId": "Blue", "partyId": "pid-duo", "gameName": "OldB", "tagLine": "2"},
+                ],
+            })
+            rc._record_match_detail_parties({
+                "matchInfo": {"matchId": "m-random", "gameStartMillis": now_ms - 1800 * 1000, "queueID": "competitive"},
+                "players": [
+                    {"subject": "r0", "teamId": "Blue", "partyId": "pid-r0"},
+                    {"subject": "r1", "teamId": "Blue", "partyId": "pid-r1"},
+                ],
+            })
+            rc._record_match_detail_parties({
+                "matchInfo": {"matchId": "m-trio", "gameStartMillis": now_ms - 900 * 1000, "queueID": "swiftplay"},
+                "players": [
+                    {"subject": "t0", "teamId": "Red", "partyId": "pid-trio"},
+                    {"subject": "t1", "teamId": "Red", "partyId": "pid-trio"},
+                    {"subject": "t2", "teamId": "Red", "partyId": "pid-trio"},
+                ],
+            })
+
+            players = [
+                {"Subject": "a0", "TeamID": "Blue"},
+                {"Subject": "a1", "TeamID": "Blue"},
+                {"Subject": "r0", "TeamID": "Blue"},
+                {"Subject": "r1", "TeamID": "Blue"},
+                {"Subject": "t0", "TeamID": "Red"},
+                {"Subject": "t1", "TeamID": "Red"},
+                {"Subject": "t2", "TeamID": "Red"},
+            ]
+            enriched = {
+                "a0": {"recent_matches": [{"match_id": "x0"}, {"match_id": "x1"}, {"match_id": "x2"}, {"match_id": "m-old-duo"}]},
+                "a1": {"recent_matches": [{"match_id": "y0"}, {"match_id": "m-old-duo"}]},
+                "r0": {"recent_matches": [{"match_id": "m-random", "result": "W"}]},
+                "r1": {"recent_matches": [{"match_id": "m-random", "result": "W"}]},
+                "t0": {"recent_matches": [{"match_id": "m-trio"}]},
+                "t1": {"recent_matches": [{"match_id": "m-trio"}]},
+                "t2": {"recent_matches": []},
+            }
+            groups = rc._assign_party_groups(players, {}, enriched=enriched)
+
+            self.assertEqual(groups["a0"]["group"], groups["a1"]["group"])
+            self.assertEqual(groups["a0"]["confidence"], "confirmed")
+            self.assertEqual(groups["a0"]["size"], 2)
+
+            self.assertNotIn("r0", groups)
+            self.assertNotIn("r1", groups)
+
+            self.assertEqual(groups["t0"]["group"], groups["t1"]["group"])
+            self.assertEqual(groups["t1"]["group"], groups["t2"]["group"])
+            self.assertEqual(groups["t0"]["confidence"], "confirmed")
+            self.assertEqual(groups["t0"]["size"], 3)
+
+    def test_phase2_all_queue_history_and_persistent_known_premades(self) -> None:
+        from asteria.riot_client import LockfileInfo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = AssetsService(cache_dir=tmp)
+            rc = RiotLocalClient(assets)
+            auth = {"access_token": "tok", "entitlement_token": "ent", "puuid": "self_p"}
+            now_ms = int(time.time() * 1000)
+
+            def fake_mmr(shard, auth_arg, puuid):
+                return {
+                    **extract_peak_tier(None),
+                    "current_tier": 18,
+                    "peak_tier": 19,
+                    "rr": 40,
+                    "form": [],
+                    "last_rr_change": 10,
+                    "recent_matches": [{"match_id": f"old-ranked-{puuid}", "result": "W", "start_time": now_ms - 86400 * 1000, "queue": "competitive"}],
+                    "mmr_ok": True,
+                    "upd_ok": True,
+                    "history_ok": False,
+                }
+
+            def fake_hist(shard, auth_arg, puuid, end_index=20):
+                if puuid in ("e0", "e1"):
+                    return True, [{"match_id": "sw-shared-1", "result": "", "start_time": now_ms - 600 * 1000, "queue": "swiftplay"}]
+                return True, []
+
+            def fake_detail(mid, shard, headers, auth_arg=None):
+                if mid == "sw-shared-1":
+                    return {
+                        "matchInfo": {"matchId": "sw-shared-1", "gameStartMillis": now_ms - 600 * 1000, "queueID": "swiftplay"},
+                        "players": [
+                            {"subject": "e0", "teamId": "Red", "partyId": "sw-party-9", "gameName": "SwA", "tagLine": "1"},
+                            {"subject": "e1", "teamId": "Red", "partyId": "sw-party-9", "gameName": "SwB", "tagLine": "2"},
+                        ],
+                    }
+                return None
+
+            with patch.object(
+                rc, "_fetch_names", return_value={"e0": ("SwA", "1"), "e1": ("SwB", "2")}
+            ), patch.object(rc, "_fetch_player_mmr_and_form", side_effect=fake_mmr), patch.object(
+                rc, "_fetch_player_match_history", side_effect=fake_hist
+            ), patch.object(rc, "_get_cached_match_detail", side_effect=fake_detail):
+                enr = rc._enrich_players(
+                    "m-phase2",
+                    ["e0", "e1"],
+                    "na",
+                    auth,
+                    team_by_puuid={"e0": "Red", "e1": "Red"},
+                    own_party_puuids=set(),
+                )
+
+            self.assertTrue(enr["e0"]["history_ok"])
+            self.assertTrue(enr["e1"]["history_ok"])
+            groups = rc._assign_party_groups(
+                [{"Subject": "e0", "TeamID": "Red"}, {"Subject": "e1", "TeamID": "Red"}],
+                {},
+                enriched=enr,
+            )
+            self.assertEqual(groups["e0"]["group"], groups["e1"]["group"])
+            self.assertEqual(groups["e0"]["confidence"], "confirmed")
+            self.assertTrue((Path(tmp) / "known_premades.json").is_file())
+
+            # Fresh instance reloads known_premades.json and detects returning duo with zero recent overlap
+            rc2 = RiotLocalClient(assets)
+            groups2 = rc2._assign_party_groups(
+                [{"Subject": "e0", "TeamID": "Red"}, {"Subject": "e1", "TeamID": "Red"}],
+                {},
+                enriched={"e0": {"recent_matches": []}, "e1": {"recent_matches": []}},
+            )
+            self.assertEqual(groups2["e0"]["group"], groups2["e1"]["group"])
+            self.assertEqual(groups2["e0"]["confidence"], "likely")
+
+            # get_own_profile records match-details partyId pairs into known_premades
+            own_detail = {
+                "matchInfo": {"matchId": "own-m1", "gameStartMillis": now_ms - 1200 * 1000, "queueID": "competitive"},
+                "players": [
+                    {"subject": "self_p", "teamId": "Blue", "partyId": "own-pid-1", "gameName": "Me", "tagLine": "1"},
+                    {"subject": "friend_p", "teamId": "Blue", "partyId": "own-pid-1", "gameName": "Fr", "tagLine": "2"},
+                ],
+            }
+
+            def fake_profile_pd(method, url, auth_arg, **kwargs):
+                if "/match-history/" in url:
+                    return 200, {"History": [{"MatchID": "own-m1"}]}
+                if "/competitiveupdates" in url:
+                    return 200, {"Matches": []}
+                return 200, {}
+
+            with patch.object(rc2, "read_lockfile", return_value=LockfileInfo("Riot Client", 1, 1234, "pwd", "https")), patch.object(
+                rc2, "get_local_auth", return_value=auth
+            ), patch.object(rc2, "_get_local_self_identity", return_value=("Me", "1")), patch.object(
+                rc2, "detect_region_shard", return_value=("latam", "na")
+            ), patch.object(rc2, "_fetch_names", return_value={"self_p": ("Me", "1")}), patch.object(
+                rc2, "_fetch_player_mmr_and_form", return_value={**extract_peak_tier(None), "form": [], "last_rr_change": 0, "recent_matches": [], "mmr_ok": True, "upd_ok": True}
+            ), patch.object(rc2, "_pd_request_with_retry", side_effect=fake_profile_pd), patch.object(
+                rc2, "_get_cached_match_detail", return_value=own_detail
+            ):
+                rc2.get_own_profile({"region": "auto"})
+
+            self.assertIn(("friend_p", "self_p"), rc2._known_premades)
+
+
 if __name__ == "__main__":
     unittest.main()
