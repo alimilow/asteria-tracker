@@ -170,6 +170,7 @@
     updateManualCheckPending: false,
     overlayOpacityTimer: null,
     hotkeyRecording: false,
+    hotkeyRecordingTarget: "",
     hotkeyRecorderCleanup: null,
     pollTimer: null,
     fastPollTimer: null,
@@ -1124,18 +1125,26 @@
   function stopHotkeyRecording(notifyBackend = true) {
     const wasRecording = Boolean(STATE.hotkeyRecording);
     STATE.hotkeyRecording = false;
+    STATE.hotkeyRecordingTarget = "";
     if (typeof STATE.hotkeyRecorderCleanup === "function") {
       try {
         STATE.hotkeyRecorderCleanup();
       } catch (_) {}
       STATE.hotkeyRecorderCleanup = null;
     }
-    const btn = document.getElementById("btn-overlay-hotkey-record");
-    if (btn) {
-      btn.classList.remove("is-recording");
+    const btnMain = document.getElementById("btn-overlay-hotkey-record");
+    if (btnMain) {
+      btnMain.classList.remove("is-recording");
       const curHk = String(STATE.settings?.overlay_hotkey || STATE.overlay?.hotkey || "alt+x");
-      btn.innerHTML = renderHotkeyKeycapsHtml(curHk);
-      btn.title = t("settings_overlay_hotkey_click");
+      btnMain.innerHTML = renderHotkeyKeycapsHtml(curHk);
+      btnMain.title = t("settings_overlay_hotkey_click");
+    }
+    const btnTeam = document.getElementById("btn-overlay-team-hotkey-record");
+    if (btnTeam) {
+      btnTeam.classList.remove("is-recording");
+      const curTeamHk = String(STATE.settings?.overlay_team_hotkey || STATE.overlay?.team_hotkey || "alt+c");
+      btnTeam.innerHTML = renderHotkeyKeycapsHtml(curTeamHk);
+      btnTeam.title = t("settings_overlay_hotkey_click");
     }
     if (wasRecording && notifyBackend) {
       notifyBackendHotkeyRecording(false);
@@ -1232,7 +1241,7 @@
       warnEl.classList.toggle("hidden", !showWarn);
     }
     const recBtn = document.getElementById("btn-overlay-hotkey-record");
-    if (recBtn && !STATE.hotkeyRecording) {
+    if (recBtn && STATE.hotkeyRecordingTarget !== "main") {
       const curHk = String(STATE.settings?.overlay_hotkey || STATE.overlay?.hotkey || "alt+x");
       recBtn.innerHTML = renderHotkeyKeycapsHtml(curHk);
     }
@@ -1240,6 +1249,39 @@
     if (resetBtn) {
       const curHk = String(STATE.settings?.overlay_hotkey || STATE.overlay?.hotkey || "alt+x").toLowerCase();
       resetBtn.classList.toggle("hidden", curHk === "alt+x");
+    }
+    const teamWarnEl = document.getElementById("overlay-team-hotkey-warn");
+    if (teamWarnEl) {
+      const enabled = Boolean(STATE.settings?.overlay_enabled ?? STATE.overlay?.enabled);
+      const ovModeNow = (STATE.overlay?.mode || STATE.settings?.overlay_mode || "compact") === "compact";
+      const inMatchOrPrev = Boolean(STATE.overlay?.preview || STATE.live?.state === "INGAME");
+      const showTeamWarn = Boolean(
+        enabled &&
+        ovModeNow &&
+        inMatchOrPrev &&
+        !STATE.hotkeyRecording &&
+        !STATE.overlay?.recording_hotkey &&
+        STATE.overlay?.window_attached &&
+        STATE.overlay?.team_hotkey_registered === false
+      );
+      teamWarnEl.classList.toggle("hidden", !showTeamWarn);
+    }
+    const teamRecBtn = document.getElementById("btn-overlay-team-hotkey-record");
+    if (teamRecBtn && STATE.hotkeyRecordingTarget !== "team") {
+      const curTeamHk = String(STATE.settings?.overlay_team_hotkey || STATE.overlay?.team_hotkey || "alt+c");
+      teamRecBtn.innerHTML = renderHotkeyKeycapsHtml(curTeamHk);
+    }
+    const teamResetBtn = document.getElementById("btn-overlay-team-hotkey-reset");
+    if (teamResetBtn) {
+      const curTeamHk = String(STATE.settings?.overlay_team_hotkey || STATE.overlay?.team_hotkey || "alt+c").toLowerCase();
+      teamResetBtn.classList.toggle("hidden", curTeamHk === "alt+c");
+    }
+    const defTeam = STATE.overlay?.compact_team_default;
+    if (defTeam === "enemy" || defTeam === "ally" || defTeam === "both") {
+      if (STATE.settings) STATE.settings.overlay_compact_team = defTeam;
+      document.querySelectorAll("[data-overlay-compact-team]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.overlayCompactTeam === defTeam);
+      });
     }
     const sizeLbl = document.getElementById("lbl-overlay-size");
     const sizeResetBtn = document.getElementById("btn-overlay-size-reset");
@@ -1862,7 +1904,7 @@
         pips.push(`<span class="round-pip" title="${escHtml(t("round_pending"))}"></span>`);
       }
     }
-    return `<div class="round-timeline">${pips.join("")}</div>`;
+    return `<div class="round-timeline" aria-label="Round timeline">${pips.join("")}</div>`;
   }
 
   function renderFormPips(form) {
@@ -2202,19 +2244,50 @@
         </div>
       `;
     } else {
+      const allyNum = Number(score.ally ?? 0);
+      const enemyNum = Number(score.enemy ?? 0);
+      const totalScore = allyNum + enemyNum;
+      const allyPct = totalScore > 0 ? Math.round((allyNum / totalScore) * 1000) / 10 : 0;
+      const enemyPct = totalScore > 0 ? Math.max(0, Math.round((100 - allyPct) * 10) / 10) : 0;
+      const roundsArr = Array.isArray(score.rounds) ? score.rounds : [];
+      const maxReg = Number(modeMeta?.max_reg_rounds ?? 24);
+      const roundBadgeText = roundsArr.length > 0
+        ? roundsArr.length > maxReg
+          ? t("round_overtime")
+          : t("round_short", { n: roundsArr.length })
+        : "";
+      const timelineHtml = renderRoundTimeline(score, modeMeta);
+      const allyLeadCls = allyNum > enemyNum ? "is-leading" : "";
+      const enemyLeadCls = enemyNum > allyNum ? "is-leading" : "";
+
       heroRightHtml = `
-        <div class="scoreboard-cluster">
-          <div class="score-side">
-            <span class="score-label ally">${escHtml(t("ally_team"))}</span>
-            <span class="score-num">${escHtml(score.ally)}</span>
+        <div class="hero-scoreboard-panel ${timelineHtml ? "" : "no-timeline"}">
+          <div class="hero-sb-main">
+            <div class="hero-sb-team ally ${allyLeadCls}">
+              <span class="hero-sb-label">
+                <span class="hero-sb-dot ally" aria-hidden="true"></span>
+                <span>${escHtml(t("ally_team"))}</span>
+              </span>
+              <span class="hero-sb-score tabular-nums">${escHtml(score.ally)}</span>
+            </div>
+            <div class="hero-sb-center">
+              <span class="hero-sb-sep" aria-hidden="true">:</span>
+              ${roundBadgeText ? `<span class="hero-sb-round tabular-nums">${escHtml(roundBadgeText)}</span>` : ""}
+            </div>
+            <div class="hero-sb-team enemy ${enemyLeadCls}">
+              <span class="hero-sb-label">
+                <span class="hero-sb-dot enemy" aria-hidden="true"></span>
+                <span>${escHtml(t("enemy_team"))}</span>
+              </span>
+              <span class="hero-sb-score tabular-nums">${escHtml(score.enemy)}</span>
+            </div>
           </div>
-          <span class="score-sep">:</span>
-          <div class="score-side">
-            <span class="score-label enemy">${escHtml(t("enemy_team"))}</span>
-            <span class="score-num">${escHtml(score.enemy)}</span>
+          <div class="hero-sb-momentum" aria-hidden="true">
+            <span class="hero-sb-mom-ally" style="width:${allyPct}%"></span>
+            <span class="hero-sb-mom-enemy" style="width:${enemyPct}%"></span>
           </div>
+          ${timelineHtml}
         </div>
-        ${renderRoundTimeline(score, modeMeta)}
       `;
     }
 
@@ -3617,7 +3690,7 @@
         { tab: "appearance", icon: "sun", title: t("settings_theme_label"), desc: t("settings_theme_desc"), keywords: "dark light theme tema oscuro claro" },
         { tab: "appearance", icon: "globe", title: t("settings_lang_label"), desc: t("settings_lang_desc"), keywords: "language idioma english espanol es en" },
         { tab: "appearance", icon: "palette", title: t("settings_palette_label"), desc: t("settings_palette_desc"), keywords: "color palette accent cobalt monochrome personalizado" },
-        { tab: "overlay", icon: "overlay", title: t("settings_overlay_row_main"), desc: t("settings_overlay_row_main_desc"), keywords: "overlay in-game hud hotkey opacity position compacto board vanguard" },
+        { tab: "overlay", icon: "overlay", title: t("settings_overlay_row_main"), desc: t("settings_overlay_row_main_desc"), keywords: "overlay in-game hud hotkey opacity position compacto board vanguard allies aliados enemies enemigos team" },
         { tab: "henrik", icon: "key", title: t("settings_henrik_key"), desc: t("settings_henrik_key_desc"), keywords: "henrik api key clave token search" },
         { tab: "discord", icon: "discord", title: t("settings_discord_row_rpc"), desc: t("settings_discord_row_rpc_desc"), keywords: "discord rpc rich presence actividad estado" },
         { tab: "discord", icon: "activity", title: t("settings_discord_row_rank"), desc: t("settings_discord_row_rank_desc"), keywords: "discord rpc rank score rango marcador mapa" },
@@ -3978,7 +4051,9 @@
     if (tab === "overlay") {
       const ovEnabled = Boolean(s.overlay_enabled);
       const ovMode = s.overlay_mode === "board" ? "board" : "compact";
+      const ovCompactTeam = s.overlay_compact_team === "ally" || s.overlay_compact_team === "both" ? s.overlay_compact_team : "enemy";
       const ovHotkey = String(s.overlay_hotkey || "alt+x").toLowerCase();
+      const ovTeamHotkey = String(s.overlay_team_hotkey || "alt+c").toLowerCase();
       const ovPos = s.overlay_position === "top-left" ? "top-left" : "top-right";
       const ovOpacity = Math.max(50, Math.min(100, Number(s.overlay_opacity ?? 88)));
       const ovAutoShow = s.overlay_auto_show_in_match !== false;
@@ -3986,6 +4061,13 @@
       const isPreviewing = Boolean(STATE.overlay?.preview);
       const pill = getOverlayPillModel();
       const showHkWarn = Boolean(ovEnabled && STATE.overlay?.window_attached && STATE.overlay?.hotkey_registered === false);
+      const showTeamHkWarn = Boolean(
+        ovEnabled &&
+        ovMode === "compact" &&
+        (isPreviewing || STATE.live?.state === "INGAME") &&
+        STATE.overlay?.window_attached &&
+        STATE.overlay?.team_hotkey_registered === false
+      );
       const sliderPct = ((ovOpacity - 50) / 50) * 100;
 
       return `
@@ -4087,6 +4169,52 @@
                         <div class="segmented-bar" role="group" aria-label="Overlay position">
                           <button class="seg-btn ${ovPos === "top-left" ? "active" : ""}" data-overlay-pos="top-left" type="button">${escHtml(t("settings_overlay_pos_tl"))}</button>
                           <button class="seg-btn ${ovPos === "top-right" ? "active" : ""}" data-overlay-pos="top-right" type="button">${escHtml(t("settings_overlay_pos_tr"))}</button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div id="row-overlay-compact-team" class="settings-item-row">
+                      <div class="settings-item-left">
+                        <span class="settings-icon-box">${settingsIconSvg("user")}</span>
+                        <div class="settings-item-copy">
+                          <span class="setting-name">${escHtml(t("settings_overlay_row_compact_team"))}</span>
+                          <span class="setting-desc">${escHtml(t("settings_overlay_row_compact_team_desc"))}</span>
+                        </div>
+                      </div>
+                      <div class="settings-item-right">
+                        <div class="segmented-bar" role="group" aria-label="${escHtml(t("settings_overlay_row_compact_team"))}">
+                          <button class="seg-btn ${ovCompactTeam === "enemy" ? "active" : ""}" data-overlay-compact-team="enemy" type="button">${escHtml(t("settings_overlay_team_enemy"))}</button>
+                          <button class="seg-btn ${ovCompactTeam === "ally" ? "active" : ""}" data-overlay-compact-team="ally" type="button">${escHtml(t("settings_overlay_team_ally"))}</button>
+                          <button class="seg-btn ${ovCompactTeam === "both" ? "active" : ""}" data-overlay-compact-team="both" type="button">${escHtml(t("settings_overlay_team_both"))}</button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div id="row-overlay-team-hotkey" class="settings-item-row">
+                      <div class="settings-item-left">
+                        <span class="settings-icon-box">${settingsIconSvg("key")}</span>
+                        <div class="settings-item-copy">
+                          <span class="setting-name">${escHtml(t("settings_overlay_row_team_hotkey"))}</span>
+                          <span class="setting-desc">${escHtml(t("settings_overlay_row_team_hotkey_desc"))}</span>
+                          <span id="overlay-team-hotkey-feedback" class="setting-hint-warn hidden"></span>
+                          <span id="overlay-team-hotkey-warn" class="setting-hint-warn ${showTeamHkWarn ? "" : "hidden"}">${escHtml(t("settings_overlay_hotkey_warn"))}</span>
+                        </div>
+                      </div>
+                      <div class="settings-item-right">
+                        <div class="hotkey-recorder-group">
+                          <button
+                            id="btn-overlay-team-hotkey-record"
+                            class="hotkey-recorder-btn"
+                            type="button"
+                            title="${escHtml(t("settings_overlay_hotkey_click"))}"
+                          >${renderHotkeyKeycapsHtml(ovTeamHotkey)}</button>
+                          <button
+                            id="btn-overlay-team-hotkey-reset"
+                            class="hotkey-reset-btn ${ovTeamHotkey === "alt+c" ? "hidden" : ""}"
+                            type="button"
+                            title="${escHtml(t("settings_overlay_team_hotkey_reset_tip"))}"
+                            aria-label="${escHtml(t("settings_overlay_team_hotkey_reset_tip"))}"
+                          >${settingsIconSvg("refresh")}</button>
                         </div>
                       </div>
                     </div>
@@ -4871,142 +4999,192 @@
       });
     });
 
-    const hkRecBtn = pane.querySelector("#btn-overlay-hotkey-record");
-    const hkResetBtn = pane.querySelector("#btn-overlay-hotkey-reset");
-    const hkFeedback = pane.querySelector("#overlay-hotkey-feedback");
-
-    const setHkFeedback = (msg) => {
-      if (!hkFeedback) return;
-      if (msg) {
-        hkFeedback.textContent = msg;
-        hkFeedback.classList.remove("hidden");
-      } else {
-        hkFeedback.textContent = "";
-        hkFeedback.classList.add("hidden");
-      }
-    };
-
-    const startHotkeyRecording = () => {
-      if (!hkRecBtn) return;
-      if (STATE.hotkeyRecording) {
-        stopHotkeyRecording(true);
-        setHkFeedback("");
-        return;
-      }
-      STATE.hotkeyRecording = true;
-      setHkFeedback("");
-      hkRecBtn.classList.add("is-recording");
-      const paintListening = (mods) => {
-        if (!mods || !mods.length) {
-          hkRecBtn.innerHTML = `<span class="hotkey-rec-dot" aria-hidden="true"></span><span>${escHtml(t("settings_overlay_hotkey_listening"))}</span>`;
+    const wireHotkeyControl = ({
+      recBtn,
+      resetBtn,
+      feedbackEl,
+      targetId,
+      defaultCombo,
+      defaultLabel,
+      settingKey,
+      getOtherCombo,
+    }) => {
+      const setFeedback = (msg) => {
+        if (!feedbackEl) return;
+        if (msg) {
+          feedbackEl.textContent = msg;
+          feedbackEl.classList.remove("hidden");
         } else {
-          const caps = mods.map((m) => `<kbd class="hotkey-keycap">${escHtml(formatHotkeyTokenLabel(m))}</kbd>`).join('<span class="hotkey-plus">+</span>');
-          hkRecBtn.innerHTML = `<span class="hotkey-rec-dot" aria-hidden="true"></span>${caps}<span class="hotkey-plus">+</span><span>...</span>`;
+          feedbackEl.textContent = "";
+          feedbackEl.classList.add("hidden");
         }
       };
-      paintListening([]);
-      notifyBackendHotkeyRecording(true);
 
-      const getHeldMods = (ev) => {
-        const list = [];
-        if (ev.ctrlKey) list.push("ctrl");
-        if (ev.altKey) list.push("alt");
-        if (ev.shiftKey) list.push("shift");
-        return list;
-      };
-
-      const isModCode = (c) =>
-        c === "ControlLeft" || c === "ControlRight" ||
-        c === "AltLeft" || c === "AltRight" ||
-        c === "ShiftLeft" || c === "ShiftRight" ||
-        c === "MetaLeft" || c === "MetaRight";
-
-      const onKeyDown = async (ev) => {
-        if (!STATE.hotkeyRecording) return;
-        ev.preventDefault();
-        ev.stopPropagation();
-        if (ev.repeat) return;
-
-        if (ev.code === "Escape") {
+      const startRecording = () => {
+        if (!recBtn) return;
+        if (STATE.hotkeyRecording && STATE.hotkeyRecordingTarget === targetId) {
           stopHotkeyRecording(true);
-          setHkFeedback("");
+          setFeedback("");
           return;
         }
-        if (ev.metaKey || ev.code === "MetaLeft" || ev.code === "MetaRight") {
-          setHkFeedback(t("settings_overlay_hotkey_blocked"));
-          return;
+        if (STATE.hotkeyRecording) {
+          stopHotkeyRecording(false);
         }
+        STATE.hotkeyRecording = true;
+        STATE.hotkeyRecordingTarget = targetId;
+        setFeedback("");
+        recBtn.classList.add("is-recording");
+        const paintListening = (mods) => {
+          if (!mods || !mods.length) {
+            recBtn.innerHTML = `<span class="hotkey-rec-dot" aria-hidden="true"></span><span>${escHtml(t("settings_overlay_hotkey_listening"))}</span>`;
+          } else {
+            const caps = mods.map((m) => `<kbd class="hotkey-keycap">${escHtml(formatHotkeyTokenLabel(m))}</kbd>`).join('<span class="hotkey-plus">+</span>');
+            recBtn.innerHTML = `<span class="hotkey-rec-dot" aria-hidden="true"></span>${caps}<span class="hotkey-plus">+</span><span>...</span>`;
+          }
+        };
+        paintListening([]);
+        notifyBackendHotkeyRecording(true);
 
-        const mods = getHeldMods(ev);
-        if (isModCode(ev.code)) {
-          paintListening(mods);
-          return;
-        }
+        const getHeldMods = (ev) => {
+          const list = [];
+          if (ev.ctrlKey) list.push("ctrl");
+          if (ev.altKey) list.push("alt");
+          if (ev.shiftKey) list.push("shift");
+          return list;
+        };
 
-        const keyTok = codeToHotkeyToken(ev.code);
-        if (!keyTok) {
-          setHkFeedback(t("settings_overlay_hotkey_unsupported"));
-          return;
-        }
-        if (!mods.length && !HOTKEY_STANDALONE_TOKENS.has(keyTok)) {
-          setHkFeedback(t("settings_overlay_hotkey_need_mod"));
-          return;
-        }
+        const isModCode = (c) =>
+          c === "ControlLeft" || c === "ControlRight" ||
+          c === "AltLeft" || c === "AltRight" ||
+          c === "ShiftLeft" || c === "ShiftRight" ||
+          c === "MetaLeft" || c === "MetaRight";
 
-        const combo = [...mods, keyTok].join("+");
-        if (HOTKEY_BLOCKED_COMBOS.has(combo)) {
-          setHkFeedback(t("settings_overlay_hotkey_blocked"));
-          return;
-        }
+        const onKeyDown = async (ev) => {
+          if (!STATE.hotkeyRecording || STATE.hotkeyRecordingTarget !== targetId) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (ev.repeat) return;
 
-        setHkFeedback("");
+          if (ev.code === "Escape") {
+            stopHotkeyRecording(true);
+            setFeedback("");
+            return;
+          }
+          if (ev.metaKey || ev.code === "MetaLeft" || ev.code === "MetaRight") {
+            setFeedback(t("settings_overlay_hotkey_blocked"));
+            return;
+          }
+
+          const mods = getHeldMods(ev);
+          if (isModCode(ev.code)) {
+            paintListening(mods);
+            return;
+          }
+
+          const keyTok = codeToHotkeyToken(ev.code);
+          if (!keyTok) {
+            setFeedback(t("settings_overlay_hotkey_unsupported"));
+            return;
+          }
+          if (!mods.length && !HOTKEY_STANDALONE_TOKENS.has(keyTok)) {
+            setFeedback(t("settings_overlay_hotkey_need_mod"));
+            return;
+          }
+
+          const combo = [...mods, keyTok].join("+");
+          if (HOTKEY_BLOCKED_COMBOS.has(combo)) {
+            setFeedback(t("settings_overlay_hotkey_blocked"));
+            return;
+          }
+          if (combo === String(getOtherCombo() || "").toLowerCase()) {
+            setFeedback(t("settings_overlay_hotkey_duplicate"));
+            return;
+          }
+
+          setFeedback("");
+          stopHotkeyRecording(false);
+          const label = formatOverlayHotkeyLabel(combo);
+          await syncOverlaySettings({ [settingKey]: combo }, t("toast_overlay_hotkey_saved", { hotkey: label }));
+        };
+
+        const onKeyUp = (ev) => {
+          if (!STATE.hotkeyRecording || STATE.hotkeyRecordingTarget !== targetId) return;
+          paintListening(getHeldMods(ev));
+        };
+
+        const onPointerDown = (ev) => {
+          if (!STATE.hotkeyRecording || STATE.hotkeyRecordingTarget !== targetId) return;
+          if (recBtn.contains(ev.target)) return;
+          stopHotkeyRecording(true);
+          setFeedback("");
+        };
+
+        const onWindowBlur = () => {
+          if (!STATE.hotkeyRecording || STATE.hotkeyRecordingTarget !== targetId) return;
+          stopHotkeyRecording(true);
+          setFeedback("");
+        };
+
+        window.addEventListener("keydown", onKeyDown, true);
+        window.addEventListener("keyup", onKeyUp, true);
+        window.addEventListener("mousedown", onPointerDown, true);
+        window.addEventListener("blur", onWindowBlur);
+
+        STATE.hotkeyRecorderCleanup = () => {
+          window.removeEventListener("keydown", onKeyDown, true);
+          window.removeEventListener("keyup", onKeyUp, true);
+          window.removeEventListener("mousedown", onPointerDown, true);
+          window.removeEventListener("blur", onWindowBlur);
+        };
+      };
+
+      recBtn?.addEventListener("click", startRecording);
+      resetBtn?.addEventListener("click", async () => {
         stopHotkeyRecording(false);
-        const label = formatOverlayHotkeyLabel(combo);
-        await syncOverlaySettings({ overlay_hotkey: combo }, t("toast_overlay_hotkey_saved", { hotkey: label }));
-      };
-
-      const onKeyUp = (ev) => {
-        if (!STATE.hotkeyRecording) return;
-        paintListening(getHeldMods(ev));
-      };
-
-      const onPointerDown = (ev) => {
-        if (!STATE.hotkeyRecording) return;
-        if (hkRecBtn.contains(ev.target)) return;
-        stopHotkeyRecording(true);
-        setHkFeedback("");
-      };
-
-      const onWindowBlur = () => {
-        if (!STATE.hotkeyRecording) return;
-        stopHotkeyRecording(true);
-        setHkFeedback("");
-      };
-
-      window.addEventListener("keydown", onKeyDown, true);
-      window.addEventListener("keyup", onKeyUp, true);
-      window.addEventListener("mousedown", onPointerDown, true);
-      window.addEventListener("blur", onWindowBlur);
-
-      STATE.hotkeyRecorderCleanup = () => {
-        window.removeEventListener("keydown", onKeyDown, true);
-        window.removeEventListener("keyup", onKeyUp, true);
-        window.removeEventListener("mousedown", onPointerDown, true);
-        window.removeEventListener("blur", onWindowBlur);
-      };
+        if (defaultCombo === String(getOtherCombo() || "").toLowerCase()) {
+          setFeedback(t("settings_overlay_hotkey_duplicate"));
+          return;
+        }
+        setFeedback("");
+        await syncOverlaySettings({ [settingKey]: defaultCombo }, t("toast_overlay_hotkey_saved", { hotkey: defaultLabel }));
+      });
     };
 
-    hkRecBtn?.addEventListener("click", startHotkeyRecording);
-    hkResetBtn?.addEventListener("click", async () => {
-      stopHotkeyRecording(false);
-      setHkFeedback("");
-      await syncOverlaySettings({ overlay_hotkey: "alt+x" }, t("toast_overlay_hotkey_saved", { hotkey: "Alt + X" }));
+    wireHotkeyControl({
+      recBtn: pane.querySelector("#btn-overlay-hotkey-record"),
+      resetBtn: pane.querySelector("#btn-overlay-hotkey-reset"),
+      feedbackEl: pane.querySelector("#overlay-hotkey-feedback"),
+      targetId: "main",
+      defaultCombo: "alt+x",
+      defaultLabel: "Alt + X",
+      settingKey: "overlay_hotkey",
+      getOtherCombo: () => STATE.settings?.overlay_team_hotkey || STATE.overlay?.team_hotkey || "alt+c",
+    });
+
+    wireHotkeyControl({
+      recBtn: pane.querySelector("#btn-overlay-team-hotkey-record"),
+      resetBtn: pane.querySelector("#btn-overlay-team-hotkey-reset"),
+      feedbackEl: pane.querySelector("#overlay-team-hotkey-feedback"),
+      targetId: "team",
+      defaultCombo: "alt+c",
+      defaultLabel: "Alt + C",
+      settingKey: "overlay_team_hotkey",
+      getOtherCombo: () => STATE.settings?.overlay_hotkey || STATE.overlay?.hotkey || "alt+x",
     });
 
     pane.querySelectorAll("[data-overlay-pos]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const nextPos = btn.dataset.overlayPos === "top-left" ? "top-left" : "top-right";
         await syncOverlaySettings({ overlay_position: nextPos }, t("toast_overlay_saved"));
+        renderSettingsView();
+      });
+    });
+
+    pane.querySelectorAll("[data-overlay-compact-team]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const raw = btn.dataset.overlayCompactTeam;
+        const nextTeam = raw === "ally" || raw === "both" ? raw : "enemy";
+        await syncOverlaySettings({ overlay_compact_team: nextTeam }, t("toast_overlay_saved"));
         renderSettingsView();
       });
     });

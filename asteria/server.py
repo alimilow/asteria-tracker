@@ -27,7 +27,9 @@ from .updater import UpdateManager
 _OVERLAY_SETTING_KEYS = {
     "overlay_enabled",
     "overlay_mode",
+    "overlay_compact_team",
     "overlay_hotkey",
+    "overlay_team_hotkey",
     "overlay_position",
     "overlay_opacity",
     "overlay_only_when_focused",
@@ -50,7 +52,17 @@ _BACKGROUND_SETTING_KEYS = {
     "language",
     "overlay_enabled",
     "discord_rpc_enabled",
+    "theme_mode",
+    "color_scheme",
+    "seed_color",
 }
+
+
+def _resolve_ui_accent(settings: dict[str, Any]) -> str:
+    if settings.get("color_scheme") == "accent":
+        raw = str(settings.get("seed_color") or "#DF4B50").strip()
+        return "#DF4B50" if raw.upper() == "#5B8CFF" else raw
+    return "#DF4B50"
 
 
 class AsteriaBackend:
@@ -87,26 +99,25 @@ class AsteriaBackend:
             is_valorant_running=lambda: self.riot.is_valorant_running(),
             presence_factory=discord_presence_factory,
         )
-        accent_color = (
-            str(init_settings.get("seed_color") or "#5B8CFF")
-            if init_settings.get("color_scheme") == "accent"
-            else "#5B8CFF"
-        )
+        accent_color = _resolve_ui_accent(init_settings)
         self.overlay = OverlayManager(
             enabled=bool(init_settings.get("overlay_enabled", False)),
             mode=str(init_settings.get("overlay_mode", "compact")),
             hotkey=str(init_settings.get("overlay_hotkey", "alt+x")),
+            team_hotkey=str(init_settings.get("overlay_team_hotkey", "alt+c")),
             position=str(init_settings.get("overlay_position", "top-right")),
             opacity=int(init_settings.get("overlay_opacity", 88)),
             only_when_focused=bool(init_settings.get("overlay_only_when_focused", True)),
             auto_show_in_match=bool(init_settings.get("overlay_auto_show_in_match", True)),
             compact_width=int(init_settings.get("overlay_compact_width", 364)),
             board_width=int(init_settings.get("overlay_board_width", 784)),
+            compact_team=str(init_settings.get("overlay_compact_team", "enemy")),
             language=str(init_settings.get("language", "es")),
             accent_color=accent_color,
             live_poller=self._poll_real_live_for_rpc,
             preview_provider=self._build_overlay_preview_live,
             on_size_changed=self._persist_overlay_size,
+            on_compact_team_changed=self._persist_overlay_compact_team,
             win32_adapter=overlay_win32_adapter,
         )
         self.updater = updater or UpdateManager(
@@ -120,6 +131,8 @@ class AsteriaBackend:
             language=str(init_settings.get("language", "es")),
             overlay_enabled=bool(init_settings.get("overlay_enabled", False)),
             discord_rpc_enabled=bool(init_settings.get("discord_rpc_enabled", False)),
+            theme_mode=str(init_settings.get("theme_mode", "dark")),
+            accent_color=accent_color,
             icon_path=ico_path,
             tray_adapter=tray_adapter,
             startup_registry=startup_registry,
@@ -159,6 +172,9 @@ class AsteriaBackend:
     def _persist_overlay_size(self, mode: str, width: int) -> None:
         key = "overlay_board_width" if mode == "board" else "overlay_compact_width"
         update_settings({key: int(width)}, self.settings_path)
+
+    def _persist_overlay_compact_team(self, team: str) -> None:
+        update_settings({"overlay_compact_team": str(team)}, self.settings_path)
 
     def _poll_real_live_for_rpc(self) -> dict[str, Any] | None:
         """Read-only Riot Client state poll shared by Discord RPC, In-Game Overlay, and Tray."""
@@ -249,6 +265,12 @@ class AsteriaBackend:
 
     def set_overlay_recording(self, recording: bool) -> dict[str, Any]:
         return self.overlay.set_hotkey_recording(bool(recording))
+
+    def set_overlay_compact_team(self, team: str | None = None) -> dict[str, Any]:
+        if team is None or not str(team).strip():
+            self.overlay.cycle_compact_team()
+            return self.get_overlay_status()
+        return self.overlay.set_compact_team(str(team), persist=True)
 
     def get_bootstrap(self) -> dict[str, Any]:
         self.assets.ensure_loaded()
@@ -371,21 +393,19 @@ class AsteriaBackend:
                 wait_timeout=0.35,
             )
         if patch and any(k in _OVERLAY_SETTING_KEYS for k in patch):
-            accent_color = (
-                str(updated.get("seed_color") or "#5B8CFF")
-                if updated.get("color_scheme") == "accent"
-                else "#5B8CFF"
-            )
+            accent_color = _resolve_ui_accent(updated)
             self.overlay.configure(
                 enabled=bool(updated.get("overlay_enabled", False)),
                 mode=str(updated.get("overlay_mode", "compact")),
                 hotkey=str(updated.get("overlay_hotkey", "alt+x")),
+                team_hotkey=str(updated.get("overlay_team_hotkey", "alt+c")),
                 position=str(updated.get("overlay_position", "top-right")),
                 opacity=int(updated.get("overlay_opacity", 88)),
                 only_when_focused=bool(updated.get("overlay_only_when_focused", True)),
                 auto_show_in_match=bool(updated.get("overlay_auto_show_in_match", True)),
                 compact_width=int(updated.get("overlay_compact_width", 364)),
                 board_width=int(updated.get("overlay_board_width", 784)),
+                compact_team=str(updated.get("overlay_compact_team", "enemy")),
                 language=str(updated.get("language", "es")),
                 accent_color=accent_color,
             )
@@ -398,6 +418,8 @@ class AsteriaBackend:
                 language=str(updated.get("language", "es")),
                 overlay_enabled=bool(updated.get("overlay_enabled", False)),
                 discord_rpc_enabled=bool(updated.get("discord_rpc_enabled", False)),
+                theme_mode=str(updated.get("theme_mode", "dark")),
+                accent_color=_resolve_ui_accent(updated),
                 sync_startup=("start_with_windows" in patch or "start_minimized" in patch),
             )
         if patch and "auto_check_updates" in patch:
@@ -575,6 +597,9 @@ class AsteriaServer:
                         self._send_json({"overlay": st})
                     elif path == "/api/overlay/recording":
                         st = backend.set_overlay_recording(bool(body.get("recording", False)))
+                        self._send_json({"overlay": st})
+                    elif path == "/api/overlay/team":
+                        st = backend.set_overlay_compact_team(body.get("team") if "team" in body else None)
                         self._send_json({"overlay": st})
                     elif path == "/api/background/hide":
                         self._send_json(backend.hide_to_background())

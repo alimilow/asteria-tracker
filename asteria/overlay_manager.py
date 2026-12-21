@@ -86,6 +86,7 @@ WM_APP_REBIND = 0x8001
 PM_NOREMOVE = 0x0000
 
 HOTKEY_ID = 0xA571
+HOTKEY_TEAM_ID = 0xA572
 
 # Safe Win32 virtual-key map: canonical_key -> (vk_code, display_label, allow_standalone)
 _HOTKEY_KEY_MAP: dict[str, tuple[int, str, bool]] = {
@@ -192,6 +193,9 @@ HOTKEY_SPECS: dict[str, tuple[int, int, str]] = {
 }
 
 DEFAULT_HOTKEY_ID = "alt+x"
+DEFAULT_TEAM_HOTKEY_ID = "alt+c"
+VALID_COMPACT_TEAMS: tuple[str, ...] = ("enemy", "ally", "both")
+DEFAULT_COMPACT_TEAM = "enemy"
 DEFAULT_COMPACT_WIDTH = 364
 DEFAULT_COMPACT_HEIGHT = 324
 MIN_COMPACT_WIDTH = 280
@@ -233,11 +237,20 @@ def compute_overlay_scale(mode: str, custom_width: int | None) -> float:
     return round(max(MIN_OVERLAY_SCALE, min(MAX_OVERLAY_SCALE, width / float(default_w))), 4)
 
 
+def normalize_compact_team(raw: Any, fallback: str = DEFAULT_COMPACT_TEAM) -> str:
+    """Normalize the Compact HUD roster display mode ('enemy', 'ally', or 'both')."""
+    val = str(raw or "").strip().lower()
+    if val in VALID_COMPACT_TEAMS:
+        return val
+    return fallback if fallback in VALID_COMPACT_TEAMS else DEFAULT_COMPACT_TEAM
+
+
 def compute_overlay_layout_signature(
     mode: str,
     live: dict[str, Any] | None,
     *,
     preview: bool = False,
+    compact_team: str = DEFAULT_COMPACT_TEAM,
 ) -> tuple[str, str, str, int, bool]:
     """Return a stable layout fingerprint that changes whenever roster/state height changes."""
     norm_mode = "board" if str(mode or "").strip().lower() == "board" else "compact"
@@ -269,8 +282,16 @@ def compute_overlay_layout_signature(
 
     if norm_mode == "board":
         rows = min(5, max(len(ally_list), len(enemy_list)))
-    else:
-        rows = min(5, len(enemy_list))
+        return norm_mode, state, "match", rows, bool(preview)
+
+    team_view = normalize_compact_team(compact_team)
+    if team_view == "both":
+        rows = min(5, len(ally_list)) + min(5, len(enemy_list))
+        return norm_mode, state, "match_both", rows, bool(preview)
+    if team_view == "ally":
+        rows = min(5, len(ally_list))
+        return norm_mode, state, "match_ally", rows, bool(preview)
+    rows = min(5, len(enemy_list))
     return norm_mode, state, "match", rows, bool(preview)
 
 
@@ -279,9 +300,12 @@ def estimate_overlay_content_height(
     live: dict[str, Any] | None,
     *,
     scale: float = 1.0,
+    compact_team: str = DEFAULT_COMPACT_TEAM,
 ) -> int:
     """Estimate logical overlay height immediately on state/roster transitions before DOM reflow."""
-    norm_mode, state, kind, rows, _ = compute_overlay_layout_signature(mode, live)
+    norm_mode, state, kind, rows, _ = compute_overlay_layout_signature(
+        mode, live, compact_team=compact_team
+    )
     sc = max(MIN_OVERLAY_SCALE, min(MAX_OVERLAY_SCALE, float(scale or 1.0)))
 
     if norm_mode == "board":
@@ -299,6 +323,9 @@ def estimate_overlay_content_height(
     else:
         if state == "OFFLINE":
             base_h = 190
+        elif kind == "match_both":
+            eff_rows = max(2, rows)
+            base_h = 160 + eff_rows * 40 + max(0, eff_rows - 2) * 3
         else:
             eff_rows = max(1, rows)
             base_h = 100 + eff_rows * 44 + max(0, eff_rows - 1) * 3
@@ -829,6 +856,9 @@ class OverlayWindowApi:
     def end_overlay_resize(self) -> dict[str, Any]:
         return self._manager.end_resize()
 
+    def set_overlay_compact_team(self, team: str) -> dict[str, Any]:
+        return self._manager.set_compact_team(team, persist=True)
+
 
 class OverlayManager:
     """Thread-safe controller for Asteria Tracker's external Vanguard-safe In-Game Overlay."""
@@ -847,17 +877,21 @@ class OverlayManager:
         auto_show_in_match: bool = True,
         compact_width: int = DEFAULT_COMPACT_WIDTH,
         board_width: int = DEFAULT_BOARD_WIDTH,
+        compact_team: str = DEFAULT_COMPACT_TEAM,
+        team_hotkey: str = DEFAULT_TEAM_HOTKEY_ID,
         language: str = "es",
         accent_color: str = "#5B8CFF",
         live_poller: Callable[[], dict[str, Any] | None] | None = None,
         preview_provider: Callable[[], dict[str, Any]] | None = None,
         on_size_changed: Callable[[str, int], None] | None = None,
+        on_compact_team_changed: Callable[[str], None] | None = None,
         win32_adapter: Win32OverlayAdapter | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._live_poller = live_poller
         self._preview_provider = preview_provider
         self._on_size_changed = on_size_changed
+        self._on_compact_team_changed = on_compact_team_changed
         self._win32 = win32_adapter or Win32OverlayAdapter()
         self._clock = clock
 
@@ -874,12 +908,15 @@ class OverlayManager:
         self._enabled = bool(enabled)
         self._mode = mode if mode in ("compact", "board") else "compact"
         self._hotkey = normalize_hotkey(hotkey)
+        self._team_hotkey = normalize_hotkey(team_hotkey, fallback=DEFAULT_TEAM_HOTKEY_ID)
         self._position = position if position in ("top-left", "top-right", "center") else "top-right"
         self._opacity = max(50, min(100, int(opacity)))
         self._only_when_focused = bool(only_when_focused)
         self._auto_show_in_match = bool(auto_show_in_match)
         self._compact_width = clamp_overlay_width("compact", compact_width)
         self._board_width = clamp_overlay_width("board", board_width)
+        self._compact_team_default = normalize_compact_team(compact_team)
+        self._compact_team = self._compact_team_default
         self._language = "en" if language == "en" else "es"
         self._accent_color = str(accent_color or "#5B8CFF").strip() or "#5B8CFF"
 
@@ -889,6 +926,8 @@ class OverlayManager:
         self._valorant_focused = False
         self._hotkey_registered = False
         self._registered_hotkey_id = ""
+        self._team_hotkey_registered = False
+        self._registered_team_hotkey_id = ""
         self._visible = False
         self._last_live_data: dict[str, Any] | None = None
         self._last_live_state = ""
@@ -1117,12 +1156,14 @@ class OverlayManager:
         enabled: bool | None = None,
         mode: str | None = None,
         hotkey: str | None = None,
+        team_hotkey: str | None = None,
         position: str | None = None,
         opacity: int | None = None,
         only_when_focused: bool | None = None,
         auto_show_in_match: bool | None = None,
         compact_width: int | None = None,
         board_width: int | None = None,
+        compact_team: str | None = None,
         language: str | None = None,
         accent_color: str | None = None,
     ) -> dict[str, Any]:
@@ -1142,11 +1183,18 @@ class OverlayManager:
             if mode is not None and mode in ("compact", "board") and mode != self._mode:
                 self._mode = mode
                 self._last_layout_sig = None
+                rebind_hotkey = True
                 geometry_changed = True
             if hotkey is not None:
                 parsed_hk = parse_hotkey(hotkey)
                 if parsed_hk is not None and (parsed_hk[0] != self._hotkey or self._recording_hotkey):
                     self._hotkey = parsed_hk[0]
+                    self._recording_hotkey = False
+                    rebind_hotkey = True
+            if team_hotkey is not None:
+                parsed_thk = parse_hotkey(team_hotkey)
+                if parsed_thk is not None and (parsed_thk[0] != self._team_hotkey or self._recording_hotkey):
+                    self._team_hotkey = parsed_thk[0]
                     self._recording_hotkey = False
                     rebind_hotkey = True
             if position is not None and position in ("top-left", "top-right", "center") and position != self._position:
@@ -1164,6 +1212,19 @@ class OverlayManager:
                     geometry_changed = True
             if auto_show_in_match is not None:
                 self._auto_show_in_match = bool(auto_show_in_match)
+            if compact_team is not None:
+                norm_ct = normalize_compact_team(compact_team)
+                if norm_ct != self._compact_team_default or norm_ct != self._compact_team:
+                    self._compact_team_default = norm_ct
+                    self._compact_team = norm_ct
+                    self._last_layout_sig = None
+                    self._content_height_by_mode["compact"] = estimate_overlay_content_height(
+                        "compact",
+                        self._last_live_data,
+                        scale=compute_overlay_scale("compact", self._compact_width),
+                        compact_team=norm_ct,
+                    )
+                    geometry_changed = True
             if compact_width is not None:
                 cw = clamp_overlay_width("compact", compact_width)
                 if cw != self._compact_width:
@@ -1173,6 +1234,7 @@ class OverlayManager:
                         "compact",
                         self._last_live_data,
                         scale=compute_overlay_scale("compact", cw),
+                        compact_team=self._compact_team,
                     )
                     geometry_changed = True
             if board_width is not None:
@@ -1231,6 +1293,7 @@ class OverlayManager:
             if not self._preview_active:
                 self._resizing_active = False
                 self._resize_session = None
+                self._compact_team = self._compact_team_default
             should_start = self._preview_active and not self._started
         if should_start:
             self.start()
@@ -1238,6 +1301,56 @@ class OverlayManager:
         self._apply_window_state(force_geometry=True, force_push=True)
         self._monitor_wakeup.set()
         return self.get_status()
+
+    def set_compact_team(self, team: str, *, persist: bool = True) -> dict[str, Any]:
+        """Set Compact HUD roster view ('enemy', 'ally', or 'both'), optionally persisting default."""
+        norm_team = normalize_compact_team(team)
+        cb: Callable[[str], None] | None = None
+        with self._lock:
+            self._compact_team = norm_team
+            if persist:
+                self._compact_team_default = norm_team
+                cb = self._on_compact_team_changed
+            self._last_layout_sig = None
+            self._content_height_by_mode["compact"] = estimate_overlay_content_height(
+                "compact",
+                self._last_live_data,
+                scale=self._current_scale_locked("compact"),
+                compact_team=norm_team,
+            )
+        if cb is not None:
+            try:
+                cb(norm_team)
+            except Exception:
+                pass
+        self._apply_window_state(force_geometry=True, force_push=True)
+        return self.get_status()
+
+    def cycle_compact_team(self) -> str:
+        """Cycle Compact HUD team display mid-match or during Preview Mode."""
+        with self._lock:
+            if self._mode != "compact" or (not self._enabled and not self._preview_active):
+                return self._compact_team
+            if self._compact_team_default == "both":
+                cycle_map = {"both": "ally", "ally": "enemy", "enemy": "both"}
+                next_team = cycle_map.get(self._compact_team, "ally")
+            else:
+                if self._compact_team == "enemy":
+                    next_team = "ally"
+                elif self._compact_team == "ally":
+                    next_team = "enemy"
+                else:
+                    next_team = "ally"
+            self._compact_team = next_team
+            self._last_layout_sig = None
+            self._content_height_by_mode["compact"] = estimate_overlay_content_height(
+                "compact",
+                self._last_live_data,
+                scale=self._current_scale_locked("compact"),
+                compact_team=next_team,
+            )
+        self._apply_window_state(force_geometry=True, force_push=True)
+        return next_team
 
     def toggle_preview(self) -> dict[str, Any]:
         with self._lock:
@@ -1251,8 +1364,9 @@ class OverlayManager:
                 self._preview_active = False
                 self._resizing_active = False
                 self._resize_session = None
+                self._compact_team = self._compact_team_default
                 self._last_layout_sig = None
-                should_rebind = not self._enabled
+                should_rebind = True
                 self._visible = self._compute_should_show_locked()
             elif not self._enabled:
                 return False
@@ -1473,6 +1587,7 @@ class OverlayManager:
             next_state = "OFFLINE"
 
         geometry_dirty = False
+        rebind_team_hotkey = False
         with self._lock:
             prev_state = self._last_live_state
             self._last_live_data = clean_live
@@ -1481,6 +1596,10 @@ class OverlayManager:
 
             if prev_state != next_state:
                 geometry_dirty = True
+                if next_state == "INGAME":
+                    self._compact_team = self._compact_team_default
+                if (prev_state == "INGAME") != (next_state == "INGAME"):
+                    rebind_team_hotkey = True
                 if self._auto_show_in_match:
                     was_active = prev_state in ("INGAME", "PREGAME")
                     is_active = next_state in ("INGAME", "PREGAME")
@@ -1493,18 +1612,29 @@ class OverlayManager:
 
             # Update estimated height immediately if layout/state/roster count changed (Lobby -> Match fix!)
             if not self._preview_active:
-                next_sig = compute_overlay_layout_signature(self._mode, clean_live, preview=False)
+                next_sig = compute_overlay_layout_signature(
+                    self._mode,
+                    clean_live,
+                    preview=False,
+                    compact_team=self._compact_team,
+                )
                 if next_sig != self._last_layout_sig:
                     self._last_layout_sig = next_sig
                     self._content_height_by_mode[self._mode] = estimate_overlay_content_height(
                         self._mode,
                         clean_live,
                         scale=self._current_scale_locked(),
+                        compact_team=self._compact_team,
                     )
                     geometry_dirty = True
 
             should_sync = self._enabled or self._preview_active
+            should_rebind_now = rebind_team_hotkey and (
+                self._enabled or self._preview_active or self._team_hotkey_registered
+            )
 
+        if should_rebind_now:
+            self._signal_hotkey_rebind()
         if should_sync:
             self._apply_window_state(force_geometry=geometry_dirty)
             self._monitor_wakeup.set()
@@ -1532,6 +1662,8 @@ class OverlayManager:
             position = self._position
             opacity = self._opacity
             hotkey = self._hotkey
+            team_hotkey = self._team_hotkey
+            compact_team = self._compact_team
             language = self._language
             accent = self._accent_color
             preview_active = self._preview_active
@@ -1554,21 +1686,30 @@ class OverlayManager:
         # Ensure estimated height always tracks the active rendered payload (including Preview/Lobby->Match)
         with self._lock:
             if not self._resizing_active:
-                sig = compute_overlay_layout_signature(mode, active_live, preview=preview_active)
+                sig = compute_overlay_layout_signature(
+                    mode,
+                    active_live,
+                    preview=preview_active,
+                    compact_team=compact_team,
+                )
                 if sig != self._last_layout_sig:
                     self._last_layout_sig = sig
                     self._content_height_by_mode[mode] = estimate_overlay_content_height(
                         mode,
                         active_live,
                         scale=scale,
+                        compact_team=compact_team,
                     )
 
         return {
             "mode": mode,
+            "compact_team": compact_team,
             "position": position,
             "opacity": opacity,
             "hotkey": hotkey,
             "hotkey_label": format_hotkey_label(hotkey),
+            "team_hotkey": team_hotkey,
+            "team_hotkey_label": format_hotkey_label(team_hotkey),
             "language": language,
             "accent_color": accent,
             "preview": preview_active,
@@ -1702,25 +1843,47 @@ class OverlayManager:
             currently_registered = self._hotkey_registered
             current_hk = self._registered_hotkey_id
 
+            want_team_registered = (
+                (self._preview_active or (self._enabled and self._last_live_state == "INGAME"))
+                and self._mode == "compact"
+                and not self._recording_hotkey
+                and not self._stop_event.is_set()
+                and bool(self._team_hotkey)
+                and self._team_hotkey != self._hotkey
+            )
+            target_team_hk = self._team_hotkey
+            currently_team_registered = self._team_hotkey_registered
+            current_team_hk = self._registered_team_hotkey_id
+
         if not want_registered:
             if currently_registered:
                 self._win32.unregister_hotkey(HOTKEY_ID)
             with self._lock:
                 self._hotkey_registered = False
                 self._registered_hotkey_id = ""
-            return
+        elif not (currently_registered and current_hk == target_hk):
+            if currently_registered:
+                self._win32.unregister_hotkey(HOTKEY_ID)
+            mods, vk, _ = get_hotkey_spec(target_hk)
+            ok = self._win32.register_hotkey(HOTKEY_ID, mods, vk)
+            with self._lock:
+                self._hotkey_registered = ok
+                self._registered_hotkey_id = target_hk if ok else ""
 
-        if currently_registered and current_hk == target_hk:
-            return
-
-        if currently_registered:
-            self._win32.unregister_hotkey(HOTKEY_ID)
-
-        mods, vk, _ = get_hotkey_spec(target_hk)
-        ok = self._win32.register_hotkey(HOTKEY_ID, mods, vk)
-        with self._lock:
-            self._hotkey_registered = ok
-            self._registered_hotkey_id = target_hk if ok else ""
+        if not want_team_registered:
+            if currently_team_registered:
+                self._win32.unregister_hotkey(HOTKEY_TEAM_ID)
+            with self._lock:
+                self._team_hotkey_registered = False
+                self._registered_team_hotkey_id = ""
+        elif not (currently_team_registered and current_team_hk == target_team_hk):
+            if currently_team_registered:
+                self._win32.unregister_hotkey(HOTKEY_TEAM_ID)
+            mods, vk, _ = get_hotkey_spec(target_team_hk)
+            ok_team = self._win32.register_hotkey(HOTKEY_TEAM_ID, mods, vk)
+            with self._lock:
+                self._team_hotkey_registered = ok_team
+                self._registered_team_hotkey_id = target_team_hk if ok_team else ""
 
     def _hotkey_loop(self) -> None:
         """Dedicated daemon thread owning RegisterHotKey and GetMessageW (no keyboard hooks)."""
@@ -1738,14 +1901,20 @@ class OverlayManager:
                     break
                 if msg.message == WM_HOTKEY and int(msg.wParam) == HOTKEY_ID:
                     self.toggle_hotkey()
+                elif msg.message == WM_HOTKEY and int(msg.wParam) == HOTKEY_TEAM_ID:
+                    self.cycle_compact_team()
                 elif msg.message == WM_APP_REBIND:
                     self._sync_hotkey_registration_on_thread()
         finally:
             if self._hotkey_registered:
                 self._win32.unregister_hotkey(HOTKEY_ID)
+            if self._team_hotkey_registered:
+                self._win32.unregister_hotkey(HOTKEY_TEAM_ID)
             with self._lock:
                 self._hotkey_registered = False
                 self._registered_hotkey_id = ""
+                self._team_hotkey_registered = False
+                self._registered_team_hotkey_id = ""
                 self._hotkey_tid = 0
 
     def _monitor_step_once(self) -> float:
@@ -1814,9 +1983,14 @@ class OverlayManager:
                 "preview": self._preview_active,
                 "interactive": self._compute_is_interactive_locked(),
                 "mode": self._mode,
+                "compact_team": self._compact_team,
+                "compact_team_default": self._compact_team_default,
                 "hotkey": self._hotkey,
                 "hotkey_label": format_hotkey_label(self._hotkey),
                 "hotkey_registered": self._hotkey_registered,
+                "team_hotkey": self._team_hotkey,
+                "team_hotkey_label": format_hotkey_label(self._team_hotkey),
+                "team_hotkey_registered": self._team_hotkey_registered,
                 "recording_hotkey": self._recording_hotkey,
                 "position": self._position,
                 "opacity": self._opacity,

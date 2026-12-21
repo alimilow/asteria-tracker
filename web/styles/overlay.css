@@ -256,10 +256,115 @@ body {
   color: var(--ov-enemy);
 }
 
+.ov-subbar.is-switchable {
+  padding: 1px 4px 2px;
+  border-bottom: 1px solid var(--ov-border);
+}
+
+.ov-team-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.ov-team-tab {
+  position: relative;
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 3px 0 5px;
+  font-family: var(--ov-font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ov-text-muted);
+  pointer-events: none;
+}
+
+body.is-interactive .ov-team-tab,
+body.is-browser-preview .ov-team-tab {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.ov-team-tab:hover:not(.is-active) {
+  color: var(--ov-text-sub);
+}
+
+.ov-team-tab.enemy.is-active {
+  color: var(--ov-enemy);
+}
+
+.ov-team-tab.ally.is-active {
+  color: var(--ov-ally);
+}
+
+.ov-team-tab.both.is-active {
+  color: var(--ov-text);
+}
+
+.ov-team-tab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+.ov-subbar-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
 .ov-roster-list {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.ov-roster-list.is-both {
+  gap: 3px;
+}
+
+.ov-roster-list.is-both .ov-row {
+  padding: 4px 9px 4px 10px;
+}
+
+.ov-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 4px 1px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.ov-section-head.ally {
+  color: var(--ov-ally);
+}
+
+.ov-section-head.enemy {
+  color: var(--ov-enemy);
+}
+
+.ov-section-avg {
+  color: var(--ov-text-muted);
+  font-weight: 500;
+  font-size: 10px;
+}
+
+.ov-section-divider {
+  display: block;
+  width: 100%;
+  height: 1px;
+  flex-shrink: 0;
+  margin: 3px 0 2px;
+  background: var(--ov-border);
 }
 
 /* Compact row */

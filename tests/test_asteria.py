@@ -2861,6 +2861,145 @@ class TestInGameOverlay(unittest.TestCase):
             self.assertEqual(reset_st["compact_width"], DEFAULT_COMPACT_WIDTH)
             self.assertEqual(reset_st["board_width"], DEFAULT_BOARD_WIDTH)
 
+    def test_compact_hud_team_switcher_hotkey_and_layout(self) -> None:
+        from asteria.overlay_manager import (
+            HOTKEY_ID,
+            HOTKEY_TEAM_ID,
+            MOD_ALT,
+            MOD_NOREPEAT,
+            OverlayManager,
+            compute_overlay_layout_signature,
+            estimate_overlay_content_height,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "settings.json"
+            saved = update_settings(
+                {"overlay_compact_team": "ally", "overlay_team_hotkey": "Ctrl+Shift+C"},
+                sp,
+            )
+            self.assertEqual(saved["overlay_compact_team"], "ally")
+            self.assertEqual(saved["overlay_team_hotkey"], "ctrl+shift+c")
+
+            bad = update_settings(
+                {
+                    "overlay_compact_team": "invalid_view",
+                    "overlay_hotkey": "alt+c",
+                    "overlay_team_hotkey": "alt+c",
+                },
+                sp,
+            )
+            self.assertEqual(bad["overlay_compact_team"], "enemy")
+            self.assertNotEqual(bad["overlay_team_hotkey"], bad["overlay_hotkey"])
+
+            assets = AssetsService(cache_dir=tmp)
+            demo_match = get_demo_live("ingame", 24, assets)
+            demo_match["source"] = "riot_local"
+            demo_menus = get_demo_live("menus", 22, assets)
+            demo_menus["source"] = "riot_local"
+
+            sig_enemy = compute_overlay_layout_signature("compact", demo_match, compact_team="enemy")
+            sig_ally = compute_overlay_layout_signature("compact", demo_match, compact_team="ally")
+            sig_both = compute_overlay_layout_signature("compact", demo_match, compact_team="both")
+            self.assertEqual(sig_enemy[2], "match")
+            self.assertEqual(sig_ally[2], "match_ally")
+            self.assertEqual(sig_both[2], "match_both")
+            self.assertEqual(sig_both[3], 10)
+
+            h_enemy = estimate_overlay_content_height("compact", demo_match, compact_team="enemy")
+            h_both = estimate_overlay_content_height("compact", demo_match, compact_team="both")
+            self.assertGreater(h_both, h_enemy + 100)
+
+            persisted_teams: list[str] = []
+            fake_win32 = _FakeWin32Adapter()
+            mgr = OverlayManager(
+                enabled=True,
+                mode="compact",
+                hotkey="alt+x",
+                team_hotkey="alt+c",
+                compact_team="enemy",
+                preview_provider=lambda: demo_match,
+                on_compact_team_changed=lambda tm: persisted_teams.append(tm),
+                win32_adapter=fake_win32,
+            )
+            mgr.start()
+            try:
+                time.sleep(0.08)
+                # Outside INGAME/preview, only the main toggle hotkey is claimed
+                self.assertTrue(any(h[0] == HOTKEY_ID for h in fake_win32.registered_hotkeys))
+                self.assertFalse(any(h[0] == HOTKEY_TEAM_ID for h in fake_win32.registered_hotkeys))
+                self.assertFalse(mgr.get_status()["team_hotkey_registered"])
+
+                # Entering INGAME claims HOTKEY_TEAM_ID in compact mode
+                mgr.update_from_live(demo_match)
+                time.sleep(0.08)
+                self.assertTrue(
+                    any(h == (HOTKEY_TEAM_ID, MOD_ALT | MOD_NOREPEAT, 0x43) for h in fake_win32.registered_hotkeys)
+                )
+                self.assertTrue(mgr.get_status()["team_hotkey_registered"])
+
+                # Mid-match toggle cycles enemy <-> ally cleanly without mutating saved default
+                self.assertEqual(mgr.cycle_compact_team(), "ally")
+                self.assertEqual(mgr.get_status()["compact_team"], "ally")
+                self.assertEqual(mgr.get_status()["compact_team_default"], "enemy")
+                self.assertEqual(mgr.cycle_compact_team(), "enemy")
+
+                # Setting default 'both' persists and expands cycle both -> ally -> enemy -> both
+                st_both = mgr.set_compact_team("both", persist=True)
+                self.assertEqual(st_both["compact_team"], "both")
+                self.assertEqual(st_both["compact_team_default"], "both")
+                self.assertEqual(persisted_teams[-1], "both")
+                self.assertEqual(mgr.cycle_compact_team(), "ally")
+                self.assertEqual(mgr.cycle_compact_team(), "enemy")
+                self.assertEqual(mgr.cycle_compact_team(), "both")
+
+                # Returning to MENUS releases HOTKEY_TEAM_ID automatically
+                mgr.update_from_live(demo_menus)
+                time.sleep(0.08)
+                self.assertIn(HOTKEY_TEAM_ID, fake_win32.unregistered_hotkeys)
+                self.assertFalse(mgr.get_status()["team_hotkey_registered"])
+
+                # Entering Preview Mode also activates HOTKEY_TEAM_ID for live testing
+                mgr.set_preview(True)
+                time.sleep(0.08)
+                self.assertTrue(mgr.get_status()["team_hotkey_registered"])
+
+                # Switching to Match Board releases HOTKEY_TEAM_ID
+                mgr.configure(mode="board")
+                time.sleep(0.08)
+                self.assertFalse(mgr.get_status()["team_hotkey_registered"])
+            finally:
+                mgr.shutdown()
+
+            # HTTP endpoint POST /api/overlay/team works both explicitly and as cycle
+            backend = AsteriaBackend(settings_path=sp, overlay_win32_adapter=_FakeWin32Adapter())
+            server = AsteriaServer(backend=backend, port=0)
+            server.start()
+            try:
+                backend.set_overlay_preview(True)
+                req_set = urllib.request.Request(
+                    f"{server.base_url}/api/overlay/team",
+                    data=json.dumps({"team": "both"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_set, timeout=8) as r:
+                    ov1 = json.loads(r.read().decode("utf-8"))["overlay"]
+                    self.assertEqual(ov1["compact_team"], "both")
+                    self.assertEqual(load_settings(sp)["overlay_compact_team"], "both")
+
+                req_cyc = urllib.request.Request(
+                    f"{server.base_url}/api/overlay/team",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_cyc, timeout=8) as r:
+                    ov2 = json.loads(r.read().decode("utf-8"))["overlay"]
+                    self.assertEqual(ov2["compact_team"], "ally")
+            finally:
+                server.stop()
+
 
 class TestGitHubAutoUpdater(unittest.TestCase):
     def test_semver_url_allowlist_env_sanitization_and_script(self) -> None:
@@ -3634,6 +3773,109 @@ class TestBackgroundModeAndTray(unittest.TestCase):
                 self.assertTrue(g3.acquire())
             finally:
                 g3.release()
+
+    def test_custom_tray_menu_layout_positioning_sprites_and_context(self) -> None:
+        from asteria import __version__
+        from asteria.background_manager import BackgroundManager, MENU_ID_OPEN, MENU_ID_QUIT
+        from asteria.tray_menu import (
+            compute_tray_menu_layout,
+            compute_tray_menu_position,
+            get_tray_menu_palette,
+            hit_test_tray_menu,
+            next_selectable_index,
+            rasterize_brand_logo_bgra,
+            rasterize_circle_bgra,
+            rasterize_menu_icon_bgra,
+            rasterize_rounded_rect_bgra,
+            rasterize_switch_bgra,
+        )
+
+        pal_dark = get_tray_menu_palette("dark", "#DF4B50")
+        pal_light = get_tray_menu_palette("light", "#9A82DB")
+        self.assertEqual(pal_dark["theme"], "dark")
+        self.assertEqual(pal_dark["bg"], (20, 20, 22))
+        self.assertEqual(pal_light["theme"], "light")
+        self.assertEqual(pal_light["accent"], (154, 130, 219))
+
+        tray = _FakeTrayAdapter()
+        reg = _FakeStartupRegistry()
+        mgr = BackgroundManager(
+            language="es",
+            overlay_enabled=True,
+            discord_rpc_enabled=False,
+            theme_mode="dark",
+            accent_color="#DF4B50",
+            tray_adapter=tray,
+            startup_registry=reg,
+        )
+        items = mgr.build_menu_items()
+        self.assertEqual(items[0]["icon"], "open")
+        self.assertEqual(items[0]["id"], MENU_ID_OPEN)
+        self.assertTrue(items[3]["toggle"])
+        self.assertEqual(items[-1]["id"], MENU_ID_QUIT)
+        self.assertTrue(items[-1]["danger"])
+
+        mgr.update_live_state({"source": "riot_local", "state": "INGAME", "map": {"name": "Ascent"}})
+        ctx = mgr.build_menu_context()
+        self.assertEqual(ctx["version"], f"v{__version__}")
+        self.assertEqual(ctx["status_kind"], "live")
+        self.assertIn("Ascent", ctx["subtitle"])
+        self.assertEqual(ctx["theme_mode"], "dark")
+
+        mgr.configure(theme_mode="light", accent_color="#2DD4BF", language="en")
+        ctx_en = mgr.build_menu_context()
+        self.assertEqual(ctx_en["theme_mode"], "light")
+        self.assertEqual(ctx_en["accent_color"], "#2DD4BF")
+        self.assertIn("In Match", ctx_en["subtitle"])
+
+        layout = compute_tray_menu_layout(items, scale=1.25, show_header=True)
+        self.assertGreater(layout["width"], 300)
+        self.assertGreater(layout["height"], 200)
+        rows = layout["rows"]
+
+        # Hit test hits selectable row 0, ignores separator
+        r0 = rows[0]["rect"]
+        self.assertEqual(hit_test_tray_menu(rows, (r0[0] + r0[2]) // 2, (r0[1] + r0[3]) // 2), 0)
+        sep_idx = next(i for i, r in enumerate(rows) if r["separator"])
+        sr = rows[sep_idx]["rect"]
+        self.assertEqual(hit_test_tray_menu(rows, (sr[0] + sr[2]) // 2, (sr[1] + sr[3]) // 2), -1)
+
+        # Keyboard stepping wraps and skips separators cleanly
+        first_idx = next_selectable_index(rows, -1, 1)
+        last_idx = next_selectable_index(rows, -1, -1)
+        self.assertEqual(first_idx, 0)
+        self.assertEqual(rows[last_idx]["id"], MENU_ID_QUIT)
+        self.assertEqual(next_selectable_index(rows, last_idx, 1), first_idx)
+        nxt = next_selectable_index(rows, sep_idx - 1, 1)
+        self.assertFalse(rows[nxt]["separator"])
+
+        # Positioning stays clamped inside both primary and negative-coord secondary monitor work rects
+        for anchor, work in (
+            ((1860, 1060), (0, 0, 1920, 1040)),      # bottom-right Windows taskbar
+            ((1860, 16), (0, 40, 1920, 1080)),       # top taskbar
+            ((4, 1060), (0, 0, 1920, 1040)),         # far-left overflow
+            ((-240, 990), (-1920, 0, 0, 1040)),      # secondary left monitor
+        ):
+            px, py = compute_tray_menu_position(anchor[0], anchor[1], 256, 260, work)
+            self.assertGreaterEqual(px, work[0])
+            self.assertLessEqual(px + 256, work[2])
+            self.assertGreaterEqual(py, work[1])
+            self.assertLessEqual(py + 260, work[3])
+
+        # Premultiplied BGRA sprite invariants (byte length == w*h*4 and RGB channels <= alpha)
+        for sprite, exp_len in (
+            (rasterize_brand_logo_bgra(20, pal_dark["monogram"], pal_dark["accent"]), 20 * 20 * 4),
+            (rasterize_switch_bgra(30, 16, True, pal_dark["accent"], pal_dark["switch_off_bg"], pal_dark["switch_knob"]), 30 * 16 * 4),
+            (rasterize_rounded_rect_bgra(244, 34, 8, pal_dark["hover_bg"]), 244 * 34 * 4),
+            (rasterize_circle_bgra(7, pal_dark["status_live"]), 7 * 7 * 4),
+            (rasterize_menu_icon_bgra("overlay", 15, pal_dark["icon_muted"]), 15 * 15 * 4),
+        ):
+            self.assertEqual(len(sprite), exp_len)
+            for off in range(0, len(sprite), 4):
+                a = sprite[off + 3]
+                self.assertLessEqual(sprite[off], a)
+                self.assertLessEqual(sprite[off + 1], a)
+                self.assertLessEqual(sprite[off + 2], a)
 
 
 class TestStabilityAndOfflineResilience(unittest.TestCase):

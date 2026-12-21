@@ -21,7 +21,8 @@ import sys
 import threading
 from typing import Any, Callable
 
-from . import APP_NAME
+from . import APP_NAME, __version__
+from .tray_menu import Win32CustomTrayMenu
 from .window_resize import _POINT
 
 if sys.platform == "win32":
@@ -425,8 +426,14 @@ class Win32TrayAdapter:
         self._taskbar_created_msg: int = 0
         self._wndproc_ref: Any = None
         self._menu_open: bool = False
+        self._menu_context: dict[str, Any] = {}
+        self._custom_menu: Win32CustomTrayMenu | None = None
         if self.available:
             self._init_bindings()
+            self._custom_menu = Win32CustomTrayMenu(user32=self._user32, hinstance=self._hinstance)
+
+    def set_menu_context(self, context: dict[str, Any] | None) -> None:
+        self._menu_context = dict(context or {})
 
     def _init_bindings(self) -> None:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -617,6 +624,12 @@ class Win32TrayAdapter:
         self._menu_open = True
         hmenu = 0
         try:
+            if self._custom_menu is not None:
+                custom_selected = self._custom_menu.show(self._hwnd, items, self._menu_context)
+                if custom_selected is not None:
+                    self._user32.PostMessageW(wintypes.HWND(self._hwnd), WM_NULL, 0, 0)
+                    return int(custom_selected)
+
             hmenu = int(self._user32.CreatePopupMenu() or 0)
             if not hmenu:
                 return 0
@@ -807,6 +820,8 @@ class BackgroundManager:
         language: str = "es",
         overlay_enabled: bool = False,
         discord_rpc_enabled: bool = False,
+        theme_mode: str = "dark",
+        accent_color: str = "#DF4B50",
         icon_path: Path | str | None = None,
         tray_adapter: Any = None,
         startup_registry: Any = None,
@@ -822,6 +837,8 @@ class BackgroundManager:
         self._language = "en" if str(language or "es").strip().lower() == "en" else "es"
         self._overlay_enabled = bool(overlay_enabled)
         self._discord_rpc_enabled = bool(discord_rpc_enabled)
+        self._theme_mode = "light" if str(theme_mode or "dark").strip().lower() == "light" else "dark"
+        self._accent_color = str(accent_color or "#DF4B50").strip() or "#DF4B50"
         self._icon_path = Path(icon_path) if icon_path else None
 
         self._tray = tray_adapter if tray_adapter is not None else Win32TrayAdapter()
@@ -907,18 +924,71 @@ class BackgroundManager:
 
         strings = get_tray_strings(lang)
         items: list[dict[str, Any]] = [
-            {"id": MENU_ID_OPEN, "label": strings["open"], "default": True},
+            {"id": MENU_ID_OPEN, "label": strings["open"], "default": True, "icon": "open"},
         ]
         if is_visible:
-            items.append({"id": MENU_ID_HIDE, "label": strings["hide"]})
+            items.append({"id": MENU_ID_HIDE, "label": strings["hide"], "icon": "hide"})
         items.extend([
             {"separator": True},
-            {"id": MENU_ID_TOGGLE_OVERLAY, "label": strings["overlay"], "checked": overlay_on},
-            {"id": MENU_ID_TOGGLE_DISCORD, "label": strings["discord"], "checked": discord_on},
+            {
+                "id": MENU_ID_TOGGLE_OVERLAY,
+                "label": strings["overlay"],
+                "checked": overlay_on,
+                "toggle": True,
+                "icon": "overlay",
+            },
+            {
+                "id": MENU_ID_TOGGLE_DISCORD,
+                "label": strings["discord"],
+                "checked": discord_on,
+                "toggle": True,
+                "icon": "discord",
+            },
             {"separator": True},
-            {"id": MENU_ID_QUIT, "label": strings["quit"]},
+            {"id": MENU_ID_QUIT, "label": strings["quit"], "danger": True, "icon": "quit"},
         ])
         return items
+
+    def build_menu_context(self) -> dict[str, Any]:
+        """Return current branding, theme, and concise status metadata for the custom tray menu."""
+        with self._lock:
+            lang = self._language
+            is_en = lang == "en"
+            live_data = self._last_live_data
+            hidden = self._window_hidden
+            theme_mode = self._theme_mode
+            accent_color = self._accent_color
+
+        subtitle = (
+            ("Running in background" if hidden else "Active in system tray")
+            if is_en
+            else ("En segundo plano" if hidden else "Activo en bandeja")
+        )
+        status_kind = "idle"
+        if isinstance(live_data, dict) and str(live_data.get("source") or "") == "riot_local":
+            state = str(live_data.get("state") or "").upper()
+            map_info = live_data.get("map") if isinstance(live_data.get("map"), dict) else {}
+            map_name = str(map_info.get("name") or "").strip()
+            if state == "INGAME":
+                label = "In Match" if is_en else "En partida"
+                subtitle = f"{label} · {map_name}" if map_name else label
+                status_kind = "live"
+            elif state == "PREGAME":
+                label = "Agent Select" if is_en else "Selección"
+                subtitle = f"{label} · {map_name}" if map_name else label
+                status_kind = "live"
+            elif state == "MENUS":
+                subtitle = "In Lobby" if is_en else "En Lobby"
+                status_kind = "lobby"
+
+        return {
+            "title": APP_NAME,
+            "version": f"v{__version__}",
+            "subtitle": subtitle,
+            "status_kind": status_kind,
+            "theme_mode": theme_mode,
+            "accent_color": accent_color,
+        }
 
     def handle_menu_command(self, cmd_id: int) -> None:
         with self._lock:
@@ -985,6 +1055,8 @@ class BackgroundManager:
 
     def _on_tray_right_click(self) -> None:
         items = self.build_menu_items()
+        if hasattr(self._tray, "set_menu_context"):
+            self._tray.set_menu_context(self.build_menu_context())
         cmd = int(self._tray.show_context_menu(items) or 0)
         if cmd:
             self.handle_menu_command(cmd)
@@ -1087,6 +1159,8 @@ class BackgroundManager:
         language: str | None = None,
         overlay_enabled: bool | None = None,
         discord_rpc_enabled: bool | None = None,
+        theme_mode: str | None = None,
+        accent_color: str | None = None,
         sync_startup: bool = False,
     ) -> dict[str, Any]:
         need_tray_sync = False
@@ -1125,6 +1199,12 @@ class BackgroundManager:
                 self._overlay_enabled = bool(overlay_enabled)
             if discord_rpc_enabled is not None:
                 self._discord_rpc_enabled = bool(discord_rpc_enabled)
+            if theme_mode is not None:
+                self._theme_mode = "light" if str(theme_mode).strip().lower() == "light" else "dark"
+            if accent_color is not None:
+                clean_acc = str(accent_color).strip()
+                if clean_acc.startswith("#") and len(clean_acc) in (4, 7):
+                    self._accent_color = clean_acc
             on_show = self._on_show_window
 
         if need_startup_sync or sync_startup:

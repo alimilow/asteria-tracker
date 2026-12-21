@@ -287,7 +287,7 @@
     `;
   }
 
-  function renderCompactBody(live, lang) {
+  function renderCompactBody(snapshot, live, lang) {
     const I = i18n();
     const state = String(live?.state || "OFFLINE").toUpperCase();
     if (!live || state === "OFFLINE") {
@@ -309,13 +309,96 @@
     const enemyList = Array.isArray(live.enemy_team) ? live.enemy_team : [];
     const lobbyList = Array.isArray(live.lobby_players) && live.lobby_players.length ? live.lobby_players : allyList;
 
+    if (!isFfa && state === "INGAME" && enemyList.length > 0 && allyList.length > 0) {
+      const compactTeam =
+        snapshot.compact_team === "ally" || snapshot.compact_team === "both" ? snapshot.compact_team : "enemy";
+      const teamHk = snapshot.team_hotkey_label || "";
+      const tabs = [
+        { id: "enemy", label: lang === "en" ? "Enemies" : "Enemigos" },
+        { id: "ally", label: lang === "en" ? "Allies" : "Aliados" },
+        { id: "both", label: lang === "en" ? "Both" : "Ambos" },
+      ];
+      const tabsHtml = tabs
+        .map(
+          (tab) => `
+            <button
+              class="ov-team-tab ${tab.id} ${compactTeam === tab.id ? "is-active" : ""}"
+              type="button"
+              role="tab"
+              aria-selected="${compactTeam === tab.id ? "true" : "false"}"
+              data-compact-team="${esc(tab.id)}"
+            >${esc(tab.label)}</button>
+          `
+        )
+        .join("");
+
+      const activeAvg = compactTeam === "ally" ? live.ally_avg_tier : live.enemy_avg_tier;
+      const avgLabel =
+        compactTeam !== "both" && activeAvg && Number(activeAvg.tier || 0) >= 3
+          ? `${lang === "en" ? "Avg" : "Prom"} ${I.localizeRankName(activeAvg.name, lang)}`
+          : "";
+
+      const metaHtml = `
+        <div class="ov-subbar-meta">
+          ${avgLabel ? `<span>${esc(avgLabel)}</span>` : ""}
+          ${teamHk ? `<span class="ov-hotkey-kbd" title="${esc(lang === "en" ? "Switch team" : "Cambiar equipo")}">${esc(teamHk)}</span>` : ""}
+        </div>
+      `;
+
+      let rosterHtml = "";
+      if (compactTeam === "both") {
+        const allyAvgShort =
+          live.ally_avg_tier && Number(live.ally_avg_tier.tier || 0) >= 3
+            ? `${lang === "en" ? "Avg" : "Prom"} ${formatCompactRank(live.ally_avg_tier.name, lang)}`
+            : "";
+        const enemyAvgShort =
+          live.enemy_avg_tier && Number(live.enemy_avg_tier.tier || 0) >= 3
+            ? `${lang === "en" ? "Avg" : "Prom"} ${formatCompactRank(live.enemy_avg_tier.name, lang)}`
+            : "";
+        rosterHtml = `
+          <div class="ov-roster-list is-both">
+            <div class="ov-section-head ally">
+              <span>${esc(lang === "en" ? "Your Team" : "Tu Equipo")}</span>
+              ${allyAvgShort ? `<span class="ov-section-avg">${esc(allyAvgShort)}</span>` : ""}
+            </div>
+            ${allyList.slice(0, 5).map((p) => renderPlayerRow(p, lang, false)).join("")}
+            <div class="ov-section-divider" aria-hidden="true"></div>
+            <div class="ov-section-head enemy">
+              <span>${esc(lang === "en" ? "Enemy Team" : "Equipo Enemigo")}</span>
+              ${enemyAvgShort ? `<span class="ov-section-avg">${esc(enemyAvgShort)}</span>` : ""}
+            </div>
+            ${enemyList.slice(0, 5).map((p) => renderPlayerRow(p, lang, false)).join("")}
+          </div>
+        `;
+      } else {
+        const activeRows = compactTeam === "ally" ? allyList.slice(0, 5) : enemyList.slice(0, 5);
+        rosterHtml = `
+          <div class="ov-roster-list">
+            ${activeRows.map((p) => renderPlayerRow(p, lang, false)).join("")}
+          </div>
+        `;
+      }
+
+      return `
+        <div class="ov-compact-body">
+          <div class="ov-subbar is-switchable">
+            <div class="ov-team-tabs" role="tablist" aria-label="${esc(lang === "en" ? "Team view" : "Vista de equipo")}">
+              ${tabsHtml}
+            </div>
+            ${metaHtml}
+          </div>
+          ${rosterHtml}
+        </div>
+      `;
+    }
+
     let label = "";
     let teamCls = "enemy";
     let rows = [];
     let avgTier = null;
 
     if (isFfa) {
-      label = lang === "en" ? `Deathmatch (${lobbyList.length})` : `Deathmatch (${lobbyList.length})`;
+      label = `Deathmatch (${lobbyList.length})`;
       teamCls = "ally";
       rows = lobbyList.slice(0, 8);
       avgTier = live.lobby_avg_tier;
@@ -324,16 +407,11 @@
       teamCls = "ally";
       rows = lobbyList.slice(0, 5);
       avgTier = live.lobby_avg_tier || live.ally_avg_tier;
-    } else if (state === "PREGAME" || enemyList.length === 0) {
+    } else {
       label = lang === "en" ? "Your Team" : "Tu Equipo";
       teamCls = "ally";
       rows = allyList.slice(0, 5);
       avgTier = live.ally_avg_tier;
-    } else {
-      label = lang === "en" ? "Enemy Team" : "Equipo Enemigo";
-      teamCls = "enemy";
-      rows = enemyList.slice(0, 5);
-      avgTier = live.enemy_avg_tier;
     }
 
     const avgLabel =
@@ -492,12 +570,35 @@
 
   function renderFooter(snapshot, lang) {
     const hk = snapshot.hotkey_label || "Alt + X";
+    const teamHk = snapshot.team_hotkey_label || "";
+    const live = snapshot.live;
+    const isFfa =
+      String(live?.mode_meta?.layout || "").toLowerCase() === "ffa" ||
+      String(live?.queue_id || "").toLowerCase() === "deathmatch";
+    const canSwitchTeam =
+      snapshot.mode !== "board" &&
+      Boolean(teamHk) &&
+      !isFfa &&
+      String(live?.state || "").toUpperCase() === "INGAME" &&
+      Array.isArray(live?.ally_team) &&
+      live.ally_team.length > 0 &&
+      Array.isArray(live?.enemy_team) &&
+      live.enemy_team.length > 0;
+
     let hint = "";
     if (snapshot.interactive) {
       hint =
         lang === "en"
           ? `Drag corner to resize · <span class="ov-hotkey-kbd">${esc(hk)}</span>`
           : `Arrastra esquina para ajustar · <span class="ov-hotkey-kbd">${esc(hk)}</span>`;
+      if (canSwitchTeam) {
+        hint += ` · <span class="ov-hotkey-kbd">${esc(teamHk)}</span> ${esc(lang === "en" ? "team" : "equipo")}`;
+      }
+    } else if (canSwitchTeam) {
+      hint =
+        lang === "en"
+          ? `<span class="ov-hotkey-kbd">${esc(hk)}</span> hide · <span class="ov-hotkey-kbd">${esc(teamHk)}</span> team`
+          : `<span class="ov-hotkey-kbd">${esc(hk)}</span> ocultar · <span class="ov-hotkey-kbd">${esc(teamHk)}</span> equipo`;
     } else {
       hint =
         lang === "en"
@@ -526,8 +627,9 @@
     const allyLen = Array.isArray(live?.ally_team) ? live.ally_team.length : 0;
     const enemyLen = Array.isArray(live?.enemy_team) ? live.enemy_team.length : 0;
     const lobbyLen = Array.isArray(live?.lobby_players) ? live.lobby_players.length : 0;
+    const compactTeam = mode === "compact" ? String(snapshot.compact_team || "enemy") : "";
     const scalePct = Math.round((Number(scale) || 1) * 100);
-    return `${mode}|${state}|${layout}|${allyLen}|${enemyLen}|${lobbyLen}|${snapshot.preview ? 1 : 0}|${scalePct}`;
+    return `${mode}|${compactTeam}|${state}|${layout}|${allyLen}|${enemyLen}|${lobbyLen}|${snapshot.preview ? 1 : 0}|${scalePct}`;
   }
 
   function applyScaleToShell(scale) {
@@ -634,6 +736,7 @@
 
     isInteractive = Boolean(snapshot.interactive);
     document.body.classList.toggle("is-interactive", isInteractive);
+    document.body.classList.toggle("is-browser-preview", !window.pywebview?.api);
     document.body.classList.toggle("pos-top-right", mode === "compact" && position === "top-right");
 
     const layoutKey = computeLayoutKey(snapshot, mode, live, scale);
@@ -649,7 +752,7 @@
     root.innerHTML = `
       <div class="ov-shell mode-${mode}">
         ${renderHeader(snapshot, live, lang)}
-        ${mode === "board" ? renderBoardBody(live, lang) : renderCompactBody(live, lang)}
+        ${mode === "board" ? renderBoardBody(live, lang) : renderCompactBody(snapshot, live, lang)}
         ${renderFooter(snapshot, lang)}
       </div>
     `;
@@ -792,9 +895,41 @@
     });
   }
 
+  function wireCompactTeamTabs() {
+    const root = document.getElementById("overlay-root");
+    if (!root || root.dataset.wiredTabs === "1") return;
+    root.dataset.wiredTabs = "1";
+    root.addEventListener("click", async (e) => {
+      const tab = e.target?.closest?.("[data-compact-team]");
+      if (!tab) return;
+      const nextTeam = tab.getAttribute("data-compact-team");
+      if (!nextTeam) return;
+      if (!isInteractive && window.pywebview?.api) return;
+      try {
+        if (window.pywebview?.api?.set_overlay_compact_team) {
+          await window.pywebview.api.set_overlay_compact_team(nextTeam);
+        } else {
+          await fetch("/api/overlay/team", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ team: nextTeam }),
+          });
+          const qs = new URLSearchParams(window.location.search);
+          const previewFlag = qs.get("preview") === "1" ? "?preview=1" : "";
+          const res = await fetch(`/api/overlay/snapshot${previewFlag}`, { cache: "no-store" });
+          if (res.ok) {
+            const snap = await res.json();
+            if (snap) renderSnapshot(snap);
+          }
+        }
+      } catch (_) {}
+    });
+  }
+
   window.__asteriaOverlayPush = renderSnapshot;
 
   async function bootstrapOverlay() {
+    wireCompactTeamTabs();
     wireOverlayResizeHandles();
     try {
       if (window.pywebview?.api?.get_initial_snapshot) {

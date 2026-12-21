@@ -31,7 +31,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "discord_rpc_show_rank_score": True,
     "overlay_enabled": False,
     "overlay_mode": "compact",
+    "overlay_compact_team": "enemy",
     "overlay_hotkey": "alt+x",
+    "overlay_team_hotkey": "alt+c",
     "overlay_position": "top-right",
     "overlay_opacity": 88,
     "overlay_only_when_focused": True,
@@ -60,6 +62,7 @@ VALID_THEME_MODES = {"dark", "light"}
 VALID_DEMO_MODES = {"auto", "demo", "live_only"}
 VALID_DEMO_SCENARIOS = {"ingame", "deathmatch", "pregame", "menus"}
 VALID_OVERLAY_MODES = {"compact", "board"}
+VALID_OVERLAY_COMPACT_TEAMS = {"enemy", "ally", "both"}
 VALID_OVERLAY_HOTKEYS = {"alt+x", "alt+z", "ctrl+shift+o", "f9"}
 VALID_OVERLAY_POSITIONS = {"top-left", "top-right", "center"}
 
@@ -112,7 +115,12 @@ def _sanitize_settings(raw: dict[str, Any]) -> dict[str, Any]:
         merged["demo_scenario"] = "ingame"
     if merged["overlay_mode"] not in VALID_OVERLAY_MODES:
         merged["overlay_mode"] = "compact"
+    if merged["overlay_compact_team"] not in VALID_OVERLAY_COMPACT_TEAMS:
+        merged["overlay_compact_team"] = "enemy"
     merged["overlay_hotkey"] = normalize_hotkey(merged.get("overlay_hotkey"), fallback="alt+x")
+    merged["overlay_team_hotkey"] = normalize_hotkey(merged.get("overlay_team_hotkey"), fallback="alt+c")
+    if merged["overlay_team_hotkey"] == merged["overlay_hotkey"]:
+        merged["overlay_team_hotkey"] = "alt+c" if merged["overlay_hotkey"] != "alt+c" else "alt+v"
     if merged["overlay_position"] not in VALID_OVERLAY_POSITIONS:
         merged["overlay_position"] = "top-right"
 
