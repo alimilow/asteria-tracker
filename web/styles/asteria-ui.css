@@ -248,9 +248,12 @@ html[data-theme="light"] .asteria-pill-btn.danger:hover:not(:disabled) {
 }
 
 .chip-tonal {
-  background: var(--surface-l4);
+  height: auto;
+  padding: 0 2px;
+  border-radius: 0;
+  background: transparent;
   color: var(--text-secondary);
-  border: 1px solid var(--border-subtle);
+  border: none;
 }
 
 .asteria-card {
@@ -559,26 +562,26 @@ html[data-theme="light"] .asteria-switch-track::after {
 
 .asteria-select-option-badge {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: var(--surface-l3);
-  border: 1px solid var(--border-hairline);
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  border: none;
   color: var(--text-secondary);
   white-space: nowrap;
 }
 
 .asteria-select-option-badge.is-win {
-  background: var(--win-green-soft);
-  border-color: rgba(var(--win-green-rgb), 0.22);
+  background: transparent;
+  border: none;
   color: var(--win-green);
 }
 
 .asteria-select-option-badge.is-loss {
-  background: var(--loss-red-soft);
-  border-color: rgba(var(--enemy-coral-rgb), 0.24);
+  background: transparent;
+  border: none;
   color: var(--enemy-coral);
 }
 

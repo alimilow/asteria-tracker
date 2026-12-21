@@ -147,14 +147,14 @@ body {
 }
 
 .ov-preview-tag {
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 600;
   letter-spacing: 0;
   color: var(--ov-accent);
-  background: rgba(var(--ov-accent-rgb), 0.14);
-  border: 1px solid rgba(var(--ov-accent-rgb), 0.30);
-  border-radius: 9999px;
-  padding: 2px 7px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
   flex-shrink: 0;
 }
 
@@ -169,19 +169,19 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 8px;
-  border-radius: 8px;
-  background: var(--ov-card-alt);
-  border: 1px solid var(--ov-border);
+  padding: 0 2px;
+  border-radius: 0;
+  background: transparent;
+  border: none;
   font-family: var(--ov-font-mono);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 700;
   letter-spacing: -0.02em;
 }
 
 .ov-shell.mode-board .ov-score-pill {
   font-size: 14px;
-  padding: 3px 10px;
+  padding: 0 2px;
 }
 
 .ov-score-ally {
@@ -197,13 +197,13 @@ body {
 }
 
 .ov-state-chip {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--ov-text-sub);
-  background: var(--ov-card-alt);
-  border: 1px solid var(--ov-border);
-  border-radius: 8px;
-  padding: 2px 8px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
   white-space: nowrap;
 }
 
@@ -211,12 +211,12 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 8px;
-  border-radius: 8px;
-  background: var(--ov-card-alt);
-  border: 1px solid var(--ov-border);
-  font-size: 10.5px;
-  font-weight: 600;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  border: none;
+  font-size: 11px;
+  font-weight: 500;
   color: var(--ov-text-sub);
   white-space: nowrap;
 }
@@ -333,22 +333,22 @@ body {
 
 .ov-you-tag {
   font-size: 9.5px;
-  font-weight: 600;
-  padding: 0 5px;
-  border-radius: 5px;
-  background: rgba(var(--ov-accent-rgb), 0.16);
+  font-weight: 700;
+  padding: 0 2px;
+  border-radius: 0;
+  background: transparent;
   color: var(--ov-accent);
-  border: 1px solid rgba(var(--ov-accent-rgb), 0.30);
+  border: none;
   flex-shrink: 0;
 }
 
 .ov-party-dot {
-  font-size: 9px;
+  font-size: 9.5px;
   font-weight: 600;
-  color: var(--ov-text-sub);
-  background: var(--ov-card-alt);
-  border-radius: 5px;
-  padding: 0 5px;
+  color: var(--ov-text-muted);
+  background: transparent;
+  border-radius: 0;
+  padding: 0 2px;
   flex-shrink: 0;
 }
 
@@ -470,13 +470,19 @@ body {
 }
 
 .ov-side-pill {
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 500;
-  color: var(--ov-text-sub);
-  background: var(--ov-card-alt);
-  border: 1px solid var(--ov-border);
-  border-radius: 9999px;
-  padding: 1px 7px;
+  color: var(--ov-text-muted);
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+}
+
+.ov-side-pill::before {
+  content: "·";
+  margin-right: 5px;
+  opacity: 0.55;
 }
 
 .ov-team-avg {
