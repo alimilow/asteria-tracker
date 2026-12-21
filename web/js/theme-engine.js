@@ -7,7 +7,7 @@
   "use strict";
 
   const PRESET_PALETTES = [
-    { id: "monochrome", hex: "#4F6EF7", labelKey: "palette_monochrome", isMonochrome: true },
+    { id: "monochrome", hex: "#DF4B50", labelKey: "palette_monochrome", isMonochrome: true },
     { id: "indigo", hex: "#818CF8", labelKey: "palette_indigo" },
     { id: "lavender", hex: "#9A82DB", labelKey: "palette_lavender" },
     { id: "cyan", hex: "#2DD4BF", labelKey: "palette_cyan" },
@@ -22,16 +22,16 @@
   }
 
   function hexToRgb(hex) {
-    let clean = String(hex || "#4F6EF7").replace("#", "").trim();
+    let clean = String(hex || "#DF4B50").replace("#", "").trim();
     if (clean.length === 3) {
       clean = clean.split("").map((c) => c + c).join("");
     }
     if (clean.length !== 6) {
-      clean = "4F6EF7";
+      clean = "DF4B50";
     }
     const num = parseInt(clean, 16);
     if (Number.isNaN(num)) {
-      return { r: 79, g: 110, b: 247 };
+      return { r: 223, g: 75, b: 80 };
     }
     return { r: (num >> 16) & 255, g: (num >> 8) & 255, b: num & 255 };
   }
@@ -98,19 +98,19 @@
   function buildMonochromeTokens(isDark) {
     if (isDark) {
       return {
-        "--accent-blue": "#4f6ef7",
-        "--accent-blue-rgb": "79, 110, 247",
+        "--accent-blue": "#df4b50",
+        "--accent-blue-rgb": "223, 75, 80",
         "--accent-on": "#ffffff",
-        "--text-primary-rgb": "244, 244, 245",
-        "--loss-on-soft": "#f59b96",
+        "--text-primary-rgb": "244, 244, 246",
+        "--loss-on-soft": "#f5a0a4",
       };
     }
 
     return {
-      "--accent-blue": "#3b5bf0",
-      "--accent-blue-rgb": "59, 91, 240",
+      "--accent-blue": "#d63e44",
+      "--accent-blue-rgb": "214, 62, 68",
       "--accent-on": "#ffffff",
-      "--text-primary-rgb": "17, 17, 20",
+      "--text-primary-rgb": "20, 20, 23",
       "--loss-on-soft": "#96221c",
     };
   }
@@ -139,15 +139,15 @@
 
   function applyAsteriaTheme(schemeOrSeed, seedOrMode, maybeMode) {
     let scheme = "monochrome";
-    let seedHex = "#4F6EF7";
+    let seedHex = "#DF4B50";
     let mode = "dark";
     if (typeof maybeMode !== "undefined") {
       scheme = schemeOrSeed === "accent" ? "accent" : "monochrome";
-      seedHex = seedOrMode || "#4F6EF7";
+      seedHex = seedOrMode || "#DF4B50";
       mode = maybeMode === "light" ? "light" : "dark";
     } else {
       scheme = "accent";
-      seedHex = schemeOrSeed || "#4F6EF7";
+      seedHex = schemeOrSeed || "#DF4B50";
       mode = seedOrMode === "light" ? "light" : "dark";
     }
 

@@ -6,11 +6,11 @@
   "use strict";
 
   const ASTERIA_LOGO_PATHS_SVG =
-    '<g class="logo-monogram" fill="#FFFFFF">' +
+    '<g class="logo-monogram" fill="var(--text-primary, #F4F4F6)">' +
     '<path d="M 256 71.4 L 290.1 134.4 L 157.2 379.8 L 77.7 400.7 Z"/>' +
     '<path d="M 305.2 162.3 L 434.3 400.7 L 354.8 379.8 L 271.1 225.3 Z"/>' +
     "</g>" +
-    '<path class="logo-star" fill="#4F6EF7" d="M 256 319.1 L 277.7 358.1 L 316.7 379.8 L 277.7 401.5 L 256 440.5 L 234.3 401.5 L 195.3 379.8 L 234.3 358.1 Z"/>';
+    '<path class="logo-star" fill="var(--accent-blue, #DF4B50)" d="M 256 319.1 L 277.7 358.1 L 316.7 379.8 L 277.7 401.5 L 256 440.5 L 234.3 401.5 L 195.3 379.8 L 234.3 358.1 Z"/>';
 
   const FALLBACK_ICON_DATA =
     "data:image/svg+xml;utf8," +
@@ -26,8 +26,8 @@
     if (MONOGRAM_CACHE.has(text)) return MONOGRAM_CACHE.get(text);
     const svg =
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">' +
-      '<rect x="0.5" y="0.5" width="39" height="39" rx="6" fill="#141418" stroke="#26262e" stroke-width="1"/>' +
-      `<text x="20" y="25" text-anchor="middle" font-family="Inter,Segoe UI,sans-serif" font-size="14" font-weight="600" fill="#a1a1aa">${text}</text>` +
+      '<rect x="0.5" y="0.5" width="39" height="39" rx="9" fill="#1E1E21" stroke="rgba(255,255,255,0.09)" stroke-width="1"/>' +
+      `<text x="20" y="25" text-anchor="middle" font-family="Inter,Segoe UI,sans-serif" font-size="14" font-weight="600" fill="#c8c8d0">${text}</text>` +
       "</svg>";
     const uri = "data:image/svg+xml;utf8," + encodeURIComponent(svg);
     MONOGRAM_CACHE.set(text, uri);
@@ -83,8 +83,17 @@
 
   const VALID_SEARCH_REGIONS = new Set(["latam", "na", "br", "eu", "ap", "kr"]);
 
+  function loadMatchesViewPref() {
+    try {
+      return window.localStorage?.getItem("asteria_matches_view") === "grid" ? "grid" : "list";
+    } catch (_) {
+      return "list";
+    }
+  }
+
   const STATE = {
     view: "live",
+    matchesViewMode: loadMatchesViewPref(),
     history: ["live"],
     historyIndex: 0,
     lastNonSettingsView: "live",
@@ -894,7 +903,7 @@
     const s = STATE.settings || {};
     const scheme = s.color_scheme === "accent" ? "accent" : "monochrome";
     const mode = s.theme_mode === "light" ? "light" : "dark";
-    const seed = s.seed_color || "#4F6EF7";
+    const seed = s.seed_color || "#DF4B50";
     window.AsteriaTheme.applyAsteriaTheme(scheme, seed, mode);
     applyStaticLocalization();
 
@@ -2299,6 +2308,28 @@
   }
 
   // ==================== RENDER: PROFILE / STATS BENTO ====================
+  function buildSmoothSplinePath(coords, minY, maxY) {
+    if (!coords || !coords.length) return "";
+    if (coords.length === 1) return `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
+    if (coords.length === 2) {
+      return `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)} L ${coords[1].x.toFixed(1)} ${coords[1].y.toFixed(1)}`;
+    }
+    const clampY = (y) => Math.max(minY, Math.min(maxY, y));
+    let d = `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
+    for (let i = 0; i < coords.length - 1; i++) {
+      const p0 = coords[Math.max(0, i - 1)];
+      const p1 = coords[i];
+      const p2 = coords[i + 1];
+      const p3 = coords[Math.min(coords.length - 1, i + 2)];
+      const c1x = p1.x + (p2.x - p0.x) / 6;
+      const c1y = clampY(p1.y + (p2.y - p0.y) / 6);
+      const c2x = p2.x - (p3.x - p1.x) / 6;
+      const c2y = clampY(p2.y - (p3.y - p1.y) / 6);
+      d += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+    }
+    return d;
+  }
+
   function computeRrChartGeometry(points) {
     const w = 520;
     const h = 160;
@@ -2341,7 +2372,7 @@
     const yMid = yFor(midV);
     const yTop = yFor(maxV);
 
-    const linePath = coords.map((c, i) => `${i === 0 ? "M" : "L"} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(" ");
+    const linePath = buildSmoothSplinePath(coords, geom.padTop, yBottom);
     const areaPath =
       coords.length >= 2
         ? `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${yBottom.toFixed(1)} L ${coords[0].x.toFixed(1)} ${yBottom.toFixed(1)} Z`
@@ -2417,18 +2448,18 @@
           <svg class="sparkline-svg" viewBox="0 0 ${w} ${h}">
             <defs>
               <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="var(--accent-blue)" stop-opacity="0.20" />
+                <stop offset="0%" stop-color="var(--accent-blue)" stop-opacity="0.26" />
                 <stop offset="100%" stop-color="var(--accent-blue)" stop-opacity="0.0" />
               </linearGradient>
             </defs>
             <text class="rr-axis-label" x="2" y="${(yTop + 4).toFixed(1)}">${escHtml(maxV)}</text>
             <text class="rr-axis-label" x="2" y="${(yMid + 4).toFixed(1)}">${escHtml(midV)}</text>
             <text class="rr-axis-label" x="2" y="${(yBottom + 4).toFixed(1)}">${escHtml(minV)}</text>
-            <line x1="${padLeft}" y1="${yTop.toFixed(1)}" x2="${w - padRight}" y2="${yTop.toFixed(1)}" stroke="var(--border-hairline)" stroke-dasharray="2 3" />
-            <line x1="${padLeft}" y1="${yMid.toFixed(1)}" x2="${w - padRight}" y2="${yMid.toFixed(1)}" stroke="var(--border-hairline)" stroke-dasharray="2 3" />
-            <line x1="${padLeft}" y1="${yBottom.toFixed(1)}" x2="${w - padRight}" y2="${yBottom.toFixed(1)}" stroke="var(--border-subtle)" stroke-dasharray="2 3" />
+            <line x1="${padLeft}" y1="${yTop.toFixed(1)}" x2="${w - padRight}" y2="${yTop.toFixed(1)}" stroke="var(--border-hairline)" stroke-dasharray="3 4" />
+            <line x1="${padLeft}" y1="${yMid.toFixed(1)}" x2="${w - padRight}" y2="${yMid.toFixed(1)}" stroke="var(--border-hairline)" stroke-dasharray="3 4" />
+            <line x1="${padLeft}" y1="${yBottom.toFixed(1)}" x2="${w - padRight}" y2="${yBottom.toFixed(1)}" stroke="var(--border-subtle)" stroke-dasharray="3 4" />
             ${areaPath ? `<path d="${areaPath}" fill="url(#${gradId})" />` : ""}
-            ${coords.length >= 2 ? `<path d="${linePath}" fill="none" stroke="var(--accent-blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />` : ""}
+            ${coords.length >= 2 ? `<path d="${linePath}" fill="none" stroke="var(--accent-blue)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />` : ""}
             <line class="rr-hover-guide" x1="0" y1="${geom.padTop}" x2="0" y2="${yBottom.toFixed(1)}" />
             ${coords
               .map(({ x, y, p, i }) => {
@@ -2539,13 +2570,16 @@
           <span class="rr-tip-map">${escHtml(mapName)}</span>
           ${scoreStr ? `<span class="rr-tip-score">${escHtml(scoreStr)}</span>` : ""}
         </div>
-        <div class="rr-tip-delta" style="color:${deltaCol}">
-          <span>${escHtml(deltaSign)} RR</span>
-          ${bonusHtml}
+        <div class="rr-tip-total-pill">
+          <span class="rr-tip-delta-label">${escHtml(rrText)}</span>
+          <span class="rr-tip-delta-val" style="color:${deltaCol}">${escHtml(deltaSign)} RR</span>
         </div>
         <div class="rr-tip-rank">
-          ${rankIcon ? `<img src="${escHtml(rankIcon)}" alt="" onerror="this.style.display='none'" />` : ""}
-          <span>${escHtml(rankName ? `${rankName} · ${rrText}` : rrText)}</span>
+          <span class="rr-tip-rank-left">
+            ${rankIcon ? `<img src="${escHtml(rankIcon)}" alt="" onerror="this.style.display='none'" />` : ""}
+            <span>${escHtml(rankName || rrText)}</span>
+          </span>
+          ${bonusHtml}
         </div>
         ${metaParts.length ? `<div class="rr-tip-meta">${escHtml(metaParts.join(" · "))}</div>` : ""}
       `;
@@ -2599,6 +2633,87 @@
     return `<svg class="kpi-label-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${map[kind] || ""}</svg>`;
   }
 
+  function renderHorseshoeGaugeHtml(rrVal, isTopTier, currRankName, rankIconUrl, idPrefix = "main") {
+    const rawRr = Math.max(0, Number(rrVal || 0));
+    const pct = isTopTier ? 100 : Math.min(100, rawRr);
+    const arcLen = 307.88;
+    const dashOffset = (arcLen * (1 - pct / 100)).toFixed(2);
+    const glowId = `rrGaugeGlow-${escHtml(idPrefix)}`;
+    const captionStrong = isTopTier ? t("rr_gauge_top_strong") : t("rr_gauge_caption_strong");
+    const captionHtml = isTopTier
+      ? `<strong>${escHtml(captionStrong)}</strong> · ${escHtml(t("top_leaderboard"))}`
+      : `${escHtml(t("rr_gauge_caption_prefix"))} <strong>${escHtml(captionStrong)}</strong>`;
+
+    return `
+      <div class="rr-gauge-wrap">
+        <div class="rr-gauge-visual">
+          <svg class="rr-gauge-svg" viewBox="0 0 240 132" aria-hidden="true">
+            <defs>
+              <radialGradient id="${glowId}" cx="50%" cy="60%" r="55%">
+                <stop offset="0%" stop-color="var(--accent-blue)" stop-opacity="0.18" />
+                <stop offset="100%" stop-color="var(--accent-blue)" stop-opacity="0" />
+              </radialGradient>
+            </defs>
+            <ellipse cx="120" cy="84" rx="88" ry="52" fill="url(#${glowId})" />
+            <path
+              d="M 38.9 125.7 A 84 84 0 1 1 201.1 125.7"
+              fill="none"
+              stroke="var(--surface-l5)"
+              stroke-width="4.5"
+              stroke-linecap="round"
+            />
+            <path
+              d="M 38.9 125.7 A 84 84 0 1 1 201.1 125.7"
+              fill="none"
+              stroke="${isTopTier ? "var(--win-green)" : "var(--accent-blue)"}"
+              stroke-width="4.5"
+              stroke-linecap="round"
+              stroke-dasharray="${arcLen}"
+              stroke-dashoffset="${dashOffset}"
+            />
+          </svg>
+          <div class="rr-gauge-center">
+            <div class="rr-gauge-readout">
+              <span class="rr-gauge-num">${escHtml(rawRr)}</span>
+              <span class="rr-gauge-unit">RR</span>
+            </div>
+            <div class="rr-gauge-caption">${captionHtml}</div>
+          </div>
+        </div>
+        <div class="rr-gauge-rank-pill">
+          ${rankIconUrl ? `<img src="${escHtml(rankIconUrl)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />` : ""}
+          <span>${escHtml(currRankName)}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderMiniRingSvg(pct, centerText) {
+    const clamped = Math.min(100, Math.max(0, Number(pct || 0)));
+    const circ = 103.67;
+    const offset = (circ * (1 - clamped / 100)).toFixed(2);
+    return `
+      <div class="kpi-ring-badge" aria-hidden="true">
+        <svg viewBox="0 0 42 42">
+          <circle cx="21" cy="21" r="16.5" fill="none" stroke="var(--surface-l5)" stroke-width="2.6" />
+          <circle
+            cx="21"
+            cy="21"
+            r="16.5"
+            fill="none"
+            stroke="var(--accent-blue)"
+            stroke-width="2.6"
+            stroke-linecap="round"
+            stroke-dasharray="${circ}"
+            stroke-dashoffset="${offset}"
+            transform="rotate(-90 21 21)"
+          />
+        </svg>
+        <span class="kpi-ring-text">${escHtml(centerText)}</span>
+      </div>
+    `;
+  }
+
   function renderSegmentedRrMeterHtml(rrVal, isTopTier) {
     const total = 20;
     const pct = isTopTier ? 100 : Math.min(100, Math.max(0, Number(rrVal || 0)));
@@ -2645,6 +2760,155 @@
     return `<div class="seg-meter" style="--seg-count:${total};" aria-hidden="true">${cells}</div>`;
   }
 
+  function renderMatchesBodyMarkup(profile, curLang, emptyMatchesMsg) {
+    const I18n = window.AsteriaI18n;
+    const matches = profile?.matches || [];
+    if (!matches.length) {
+      return `<p class="table-empty-cell" style="line-height:1.5;">${escHtml(emptyMatchesMsg)}</p>`;
+    }
+
+    if (STATE.matchesViewMode === "grid") {
+      const cardsHtml = matches
+        .map((m, idx) => {
+          const resCls = m.result === "W" ? "is-win" : m.result === "L" ? "is-loss" : "";
+          const resTxt = m.result === "W" ? t("win_word") : m.result === "L" ? t("loss_word") : t("draw_word");
+          const qLabel = I18n.localizeMode(m.mode_id, curLang, m.queue, Boolean(m.is_custom));
+          const subParts = [m.agent?.name, qLabel, m.started_at].filter(Boolean).join(" · ");
+          const rrSign =
+            m.rr_change !== null && m.rr_change !== undefined
+              ? m.rr_change > 0
+                ? `+${m.rr_change} RR`
+                : `${m.rr_change} RR`
+              : qLabel;
+          const rrColor =
+            m.rr_change !== null && m.rr_change !== undefined
+              ? m.rr_change >= 0
+                ? "var(--win-green)"
+                : "var(--enemy-coral)"
+              : "var(--text-secondary)";
+
+          return `
+            <article class="match-grid-card match-row-main" data-match-idx="${idx}" tabindex="0" role="button">
+              <div class="match-grid-head">
+                <div class="match-grid-identity">
+                  <div class="agent-avatar-wrap">
+                    <img src="${escHtml(mediaImgUrl(m.agent?.icon) || makeMonogramIconData(m.agent?.name))}" data-orig-src="${escHtml(mediaImgUrl(m.agent?.icon))}" data-fallback-label="${escHtml(m.agent?.name || "")}" alt="" onerror="window.__asteriaImgErr(this, false)" />
+                  </div>
+                  <div style="min-width:0;">
+                    <div class="match-grid-title">${escHtml(m.map?.name || "Map")}</div>
+                    <div class="match-grid-sub">${escHtml(subParts)}</div>
+                  </div>
+                </div>
+                <span class="match-status-pill ${resCls}">
+                  <span class="match-status-dot" aria-hidden="true"></span>
+                  <span>${escHtml(resTxt)}</span>
+                </span>
+              </div>
+
+              <div class="match-grid-well">
+                <div class="match-grid-line">
+                  <span class="match-grid-line-label">${escHtml(t("match_kda_label"))}</span>
+                  <span class="match-grid-line-val">${escHtml(m.kills)} / ${escHtml(m.deaths)} / ${escHtml(m.assists)} (${Number(m.kd).toFixed(2)})</span>
+                </div>
+                <div class="match-grid-line">
+                  <span class="match-grid-line-label">${escHtml(t("match_acs_label"))}</span>
+                  <span class="match-grid-line-val">${escHtml(m.acs)} · ${escHtml(m.adr)}</span>
+                </div>
+                <div class="match-grid-line">
+                  <span class="match-grid-line-label">${escHtml(t("match_hs_label"))}</span>
+                  <span class="match-grid-line-val">${escHtml(m.hs_pct)}%</span>
+                </div>
+              </div>
+
+              <div class="match-grid-footer">
+                <div class="match-grid-foot-col">
+                  <span class="match-grid-foot-label">${escHtml(t("match_score_label"))}</span>
+                  <span class="match-grid-foot-val">${escHtml(m.score_ally)} - ${escHtml(m.score_enemy)}</span>
+                </div>
+                <div class="match-grid-foot-col">
+                  <span class="match-grid-foot-label">${escHtml(t("match_rr_label"))}</span>
+                  <span class="match-grid-foot-val" style="color:${rrColor}; font-size:${m.rr_change !== null && m.rr_change !== undefined ? "17px" : "13px"};">${escHtml(rrSign)}</span>
+                </div>
+              </div>
+            </article>
+          `;
+        })
+        .join("");
+
+      return `<div class="matches-grid-view">${cardsHtml}</div>`;
+    }
+
+    const matchColMap = curLang === "en" ? "Match" : "Partida";
+    const matchColRes = curLang === "en" ? "Result" : "Resultado";
+    const rowsHtml = matches
+      .map((m, idx) => {
+        const cls = m.result === "W" ? "win" : m.result === "L" ? "loss" : "";
+        const resTxt = m.result === "W" ? t("win_word") : m.result === "L" ? t("loss_word") : t("draw_word");
+        const qLabel = I18n.localizeMode(m.mode_id, curLang, m.queue, Boolean(m.is_custom));
+        const rrBadge =
+          m.rr_change !== null && m.rr_change !== undefined
+            ? `<span class="rr-delta ${m.rr_change >= 0 ? "pos" : "neg"}">${m.rr_change > 0 ? `+${m.rr_change}` : m.rr_change} RR</span>`
+            : `<span class="sub-muted">${escHtml(qLabel)}</span>`;
+        const subMeta = [m.agent?.name, qLabel, m.duration_label, m.started_at].filter(Boolean).join(" · ");
+
+        return `
+          <div class="match-row-card ${cls}">
+            <div class="match-row-main" data-match-idx="${idx}" tabindex="0" role="button">
+              <div class="player-cell">
+                <div class="agent-avatar-wrap" style="width:32px; height:32px;">
+                  <img src="${escHtml(mediaImgUrl(m.agent?.icon) || makeMonogramIconData(m.agent?.name))}" data-orig-src="${escHtml(mediaImgUrl(m.agent?.icon))}" data-fallback-label="${escHtml(m.agent?.name || "")}" alt="" onerror="window.__asteriaImgErr(this, false)" />
+                </div>
+                <div style="min-width:0;">
+                  <div style="display:flex; align-items:center; gap:6px;">
+                    <strong style="font-size:13px; font-weight:500;">${escHtml(m.map?.name || "Map")}</strong>
+                    ${m.placement ? `<span class="mvp-chip">${escHtml(m.placement)}</span>` : ""}
+                  </div>
+                  <div class="sub-muted" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escHtml(subMeta)}</div>
+                </div>
+              </div>
+
+              <div>
+                <div class="mono-strong" style="color:${m.result === "W" ? "var(--win-green)" : m.result === "L" ? "var(--enemy-coral)" : "inherit"}">${escHtml(resTxt)}</div>
+                <div class="sub-muted">${escHtml(m.score_ally)} - ${escHtml(m.score_enemy)}</div>
+              </div>
+
+              <div>
+                <div class="mono-strong">${escHtml(m.kills)} / ${escHtml(m.deaths)} / ${escHtml(m.assists)}</div>
+                <div class="sub-muted tabular-nums">${Number(m.kd).toFixed(2)} K/D</div>
+              </div>
+
+              <div>
+                <div class="mono-strong">${escHtml(m.acs)} ACS</div>
+                <div class="sub-muted tabular-nums">${escHtml(m.adr)} ADR</div>
+              </div>
+
+              <div>
+                <div class="mono-strong">${escHtml(m.hs_pct)}%</div>
+                <div class="sub-muted">HS</div>
+              </div>
+
+              <div style="display:flex; justify-content:flex-end;">${rrBadge}</div>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
+      <div class="matches-table-frame">
+        <div class="matches-grid-head">
+          <span>${escHtml(matchColMap)}</span>
+          <span>${escHtml(matchColRes)}</span>
+          <span>K / D / A</span>
+          <span>ACS / ADR</span>
+          <span>HS%</span>
+          <span>RR</span>
+        </div>
+        <div class="matches-list">${rowsHtml}</div>
+      </div>
+    `;
+  }
+
   function renderProfileMarkup(profile, idPrefix = "main") {
     const curLang = lang();
     const I18n = window.AsteriaI18n;
@@ -2660,7 +2924,6 @@
     const acts = profile.acts || [];
     const isBusy = idPrefix === "search" ? STATE.searchFilterBusy : STATE.profileFilterBusy;
     const hits = kpis.hit_distribution || { head: 0, body: 0, leg: 0 };
-    const rrFillPct = r.current_tier?.tier === 27 ? 100 : Math.min(100, Math.max(4, Number(r.rr || 0)));
     const lastDelta = Number(r.last_rr_change || 0);
     const lastDeltaSign = lastDelta > 0 ? `+${lastDelta}` : `${lastDelta}`;
     const lastDeltaLabel = lastDelta !== 0 ? t("last_rr_change", { sign: lastDeltaSign }) : "";
@@ -2757,9 +3020,9 @@
             <div class="map-stat-overlay">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
                 <strong style="font-size:13.5px; font-weight:600; letter-spacing:-0.01em;">${escHtml(m.name)}</strong>
-                <span class="asteria-chip" style="height:20px; padding:0 6px; font-size:10.5px; background:rgba(8,8,10,0.78); border:1px solid rgba(255,255,255,0.12); color:#f4f4f5;">${escHtml(t("wr_short", { wr: m.winrate }))}</span>
+                <span class="asteria-chip map-stat-wr-chip">${escHtml(t("wr_short", { wr: m.winrate }))}</span>
               </div>
-              <div class="tabular-nums" style="font-family:var(--font-mono); font-size:11px; color:rgba(244,244,245,0.76);">
+              <div class="tabular-nums" style="font-family:var(--font-mono); font-size:11px; color:rgba(244,244,246,0.78);">
                 ${escHtml(m.wins)}${winChar}-${escHtml(Math.max(0, m.matches - m.wins))}${lossChar} · ${Number(m.kd).toFixed(2)} K/D
               </div>
             </div>
@@ -2768,67 +3031,15 @@
       )
       .join("");
 
-    const matchesHtml = (profile.matches || [])
-      .map((m, idx) => {
-        const cls = m.result === "W" ? "win" : m.result === "L" ? "loss" : "";
-        const resTxt = m.result === "W" ? t("win_word") : m.result === "L" ? t("loss_word") : t("draw_word");
-        const qLabel = I18n.localizeMode(m.mode_id, curLang, m.queue, Boolean(m.is_custom));
-        const rrBadge =
-          m.rr_change !== null && m.rr_change !== undefined
-            ? `<span class="rr-delta ${m.rr_change >= 0 ? "pos" : "neg"}">${m.rr_change > 0 ? `+${m.rr_change}` : m.rr_change} RR</span>`
-            : `<span class="sub-muted">${escHtml(qLabel)}</span>`;
-        const subMeta = [m.agent?.name, qLabel, m.duration_label, m.started_at].filter(Boolean).join(" · ");
-
-        return `
-          <div class="match-row-card ${cls}">
-            <div class="match-row-main" data-match-idx="${idx}" tabindex="0" role="button">
-              <div class="player-cell">
-                <div class="agent-avatar-wrap" style="width:32px; height:32px;">
-                  <img src="${escHtml(mediaImgUrl(m.agent?.icon) || makeMonogramIconData(m.agent?.name))}" data-orig-src="${escHtml(mediaImgUrl(m.agent?.icon))}" data-fallback-label="${escHtml(m.agent?.name || "")}" alt="" onerror="window.__asteriaImgErr(this, false)" />
-                </div>
-                <div style="min-width:0;">
-                  <div style="display:flex; align-items:center; gap:6px;">
-                    <strong style="font-size:13px; font-weight:500;">${escHtml(m.map?.name || "Map")}</strong>
-                    ${m.placement ? `<span class="mvp-chip">${escHtml(m.placement)}</span>` : ""}
-                  </div>
-                  <div class="sub-muted" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escHtml(subMeta)}</div>
-                </div>
-              </div>
-
-              <div>
-                <div class="mono-strong" style="color:${m.result === "W" ? "var(--win-green)" : m.result === "L" ? "var(--enemy-coral)" : "inherit"}">${escHtml(resTxt)}</div>
-                <div class="sub-muted">${escHtml(m.score_ally)} - ${escHtml(m.score_enemy)}</div>
-              </div>
-
-              <div>
-                <div class="mono-strong">${escHtml(m.kills)} / ${escHtml(m.deaths)} / ${escHtml(m.assists)}</div>
-                <div class="sub-muted tabular-nums">${Number(m.kd).toFixed(2)} K/D</div>
-              </div>
-
-              <div>
-                <div class="mono-strong">${escHtml(m.acs)} ACS</div>
-                <div class="sub-muted tabular-nums">${escHtml(m.adr)} ADR</div>
-              </div>
-
-              <div>
-                <div class="mono-strong">${escHtml(m.hs_pct)}%</div>
-                <div class="sub-muted">HS</div>
-              </div>
-
-              <div style="display:flex; justify-content:flex-end;">${rrBadge}</div>
-            </div>
-          </div>
-        `;
-      })
-      .join("");
-
     const wrNum = Number(kpis.winrate || 0);
-    const wrToneCls = (kpis.matches_analyzed || 0) > 0 || r.act_games > 0
-      ? (wrNum >= 50 ? "is-pos" : "is-neg")
+    const kdNum = Number(kpis.kd || 0);
+    const acsNum = Number(kpis.acs || 0);
+    const hsNum = Number(kpis.hs_pct || 0);
+    const wrToneStyle = (kpis.matches_analyzed || 0) > 0 || r.act_games > 0
+      ? (wrNum >= 50 ? "color:var(--win-green)" : "color:var(--enemy-coral)")
       : "";
     const agentColLabel = curLang === "en" ? "Agent" : "Agente";
-    const matchColMap = curLang === "en" ? "Match" : "Partida";
-    const matchColRes = curLang === "en" ? "Result" : "Resultado";
+    const isGridView = STATE.matchesViewMode === "grid";
 
     return `
       <section class="profile-filter-bar" aria-label="Profile filters">
@@ -2845,111 +3056,142 @@
         </div>
       </section>
 
-      <section class="bento-top">
-        <div class="asteria-card profile-hero-card">
-          <div class="profile-identity-row">
-            <div style="min-width:0;">
-              <h2 class="profile-name-main">${escHtml(p.name)} <span class="profile-tag-inline">#${escHtml(p.tag)}</span></h2>
-              <div class="sub-muted" style="margin-top:2px;">${escHtml(lastDeltaLabel || t("act_current_sub", { w: r.act_wins, l: r.act_losses }))}</div>
-            </div>
+      <section class="bento-tray bento-overview-tray">
+        <div class="profile-identity-bar">
+          <div class="profile-identity-left">
+            <h2 class="profile-name-main">${escHtml(p.name)} <span class="profile-tag-inline">#${escHtml(p.tag)}</span></h2>
+            <span class="bento-tray-sub">${escHtml(t("overview_title"))} · ${escHtml(actLabel)}</span>
+          </div>
+          <div class="profile-identity-right">
+            ${lastDeltaLabel ? `<span class="asteria-chip chip-tonal tabular-nums">${escHtml(lastDeltaLabel)}</span>` : ""}
             <span class="asteria-chip chip-tonal">${escHtml(p.region || "LATAM")} · ${escHtml(t("level_label", { lvl: p.level || "—" }))}</span>
-          </div>
-
-          <div class="rank-showcase">
-            <img class="rank-showcase-icon" src="${escHtml(mediaImgUrl(r.current_tier?.large_icon) || FALLBACK_ICON_DATA)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
-            <div class="rank-showcase-info">
-              <div class="rank-showcase-head">
-                <div>
-                  <div class="sub-muted" style="text-transform:uppercase; letter-spacing:0.05em; font-weight:500; font-size:10px;">${escHtml(t("current_rank_label"))}</div>
-                  <div class="rank-showcase-title">${escHtml(currRankName)}</div>
-                </div>
-                <span class="rank-rr-readout">${escHtml(r.rr)} RR</span>
-              </div>
-              ${renderSegmentedRrMeterHtml(r.rr, r.current_tier?.tier === 27)}
-              <div style="display:flex; justify-content:space-between; font-size:11px;">
-                <span class="sub-muted">0 RR</span>
-                <span class="sub-muted">${escHtml(r.current_tier?.tier === 27 ? t("top_leaderboard") : t("goal_100_rr"))}</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="peak-act-row">
-            <div class="mini-stat-box">
-              <img src="${escHtml(mediaImgUrl(r.peak_tier?.small_icon || r.peak_tier?.large_icon) || FALLBACK_ICON_DATA)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
-              <div style="min-width:0;">
-                <div class="sub-muted">${escHtml(t("peak_rank"))}</div>
-                <div style="font-weight:600; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escHtml(peakRankName)}</div>
-                ${peakSeason ? `<div class="sub-muted">${escHtml(peakSeason)}</div>` : ""}
-              </div>
-            </div>
-            <div class="mini-stat-box">
-              ${selectedActIcon ? `<img src="${escHtml(selectedActIcon)}" alt="" onerror="this.style.display='none'" />` : ""}
-              <div style="min-width:0;">
-                <div class="sub-muted">${escHtml(t("record_label", { act: actLabel }))}</div>
-                <div class="mono-strong" style="font-size:13.5px;">${escHtml(r.act_wins)}${winChar} - ${escHtml(r.act_losses)}${lossChar}</div>
-                <div class="sub-muted">${escHtml(t("record_sub", { wr: r.act_winrate, games: r.act_games }))}</div>
-              </div>
-            </div>
           </div>
         </div>
 
-        <div class="asteria-card kpi-card">
-          <div class="section-header-row">
-            <h3 class="section-title">${escHtml(t("perf_title", { n: kpis.matches_analyzed || 0, mode: modeLabel }))}</h3>
-            <span class="asteria-chip chip-tonal tabular-nums">${escHtml(t("adr_avg_chip", { adr: kpis.adr || 0 }))}</span>
+        <div class="bento-analytical-grid">
+          <div class="asteria-card analytics-card rr-trend-card">
+            <div class="section-header-row">
+              <div class="section-sub-stack">
+                <h3 class="section-title">${escHtml(t("rr_trend_title"))}</h3>
+                <span class="sub-muted">${escHtml(t("rr_trend_sub", { n: (profile.rr_trend || []).length }))}</span>
+              </div>
+            </div>
+            ${renderRrTrendPanel(profile.rr_trend || [], idPrefix)}
           </div>
 
-          <div class="kpi-grid">
-            <div class="kpi-tile">
-              <span class="kpi-label-row">${kpiLabelIconSvg("winrate")}<span class="kpi-label">${escHtml(t("kpi_winrate"))}</span></span>
-              <span class="kpi-val ${wrToneCls}">${escHtml(kpis.winrate)}<span class="kpi-unit">%</span></span>
-              <span class="kpi-sub">${escHtml(winrateSub)}</span>
+          <div class="asteria-card rr-gauge-card">
+            <div class="section-header-row">
+              <div class="section-sub-stack">
+                <h3 class="section-title">${escHtml(t("current_rank_label"))}</h3>
+                <span class="sub-muted">${escHtml(t("perf_title", { n: kpis.matches_analyzed || 0, mode: modeLabel }))}</span>
+              </div>
+              <span class="asteria-chip chip-tonal tabular-nums">${escHtml(t("adr_avg_chip", { adr: kpis.adr || 0 }))}</span>
             </div>
-            <div class="kpi-tile">
-              <span class="kpi-label-row">${kpiLabelIconSvg("kd")}<span class="kpi-label">${escHtml(t("kpi_kd"))}</span></span>
-              <span class="kpi-val">${Number(kpis.kd || 0).toFixed(2)}</span>
-              <span class="kpi-sub">${escHtml(t("kpi_kd_sub"))}</span>
-            </div>
-            <div class="kpi-tile">
-              <span class="kpi-label-row">${kpiLabelIconSvg("acs")}<span class="kpi-label">${escHtml(t("kpi_acs"))}</span></span>
-              <span class="kpi-val">${escHtml(kpis.acs)}</span>
-              <span class="kpi-sub">${escHtml(t("kpi_acs_sub"))}</span>
-            </div>
-            <div class="kpi-tile">
-              <span class="kpi-label-row">${kpiLabelIconSvg("hs")}<span class="kpi-label">${escHtml(t("kpi_hs"))}</span></span>
-              <span class="kpi-val is-accent">${escHtml(kpis.hs_pct)}<span class="kpi-unit">%</span></span>
-              <span class="kpi-sub">${escHtml(t("kpi_hs_sub"))}</span>
-            </div>
-          </div>
 
-          <div class="hit-dist-wrap">
-            <div class="hit-dist-head">
-              <span>${escHtml(t("hit_dist_title"))}</span>
-              <span class="sub-muted">${escHtml(t("hit_dist_sub"))}</span>
+            ${renderHorseshoeGaugeHtml(
+              r.rr,
+              r.current_tier?.tier === 27,
+              currRankName,
+              mediaImgUrl(r.current_tier?.large_icon || r.current_tier?.small_icon) || FALLBACK_ICON_DATA,
+              idPrefix
+            )}
+
+            <div class="kpi-bento-grid">
+              <div class="kpi-bento-tile">
+                <div class="kpi-bento-top">
+                  ${renderMiniRingSvg(wrNum, `${Math.round(wrNum)}%`)}
+                </div>
+                <div class="kpi-bento-bottom">
+                  <span class="kpi-bento-label">${escHtml(t("kpi_winrate"))}</span>
+                  <div class="kpi-bento-val-row">
+                    <span class="kpi-bento-val" style="${wrToneStyle}">${escHtml(kpis.winrate)}<span class="kpi-unit">%</span></span>
+                    <span class="kpi-bento-sub">${escHtml(winrateSub)}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="kpi-bento-tile">
+                <div class="kpi-bento-top">
+                  ${renderMiniRingSvg(Math.min(100, (kdNum / 2) * 100), kdNum.toFixed(2))}
+                </div>
+                <div class="kpi-bento-bottom">
+                  <span class="kpi-bento-label">${escHtml(t("kpi_kd"))}</span>
+                  <div class="kpi-bento-val-row">
+                    <span class="kpi-bento-val">${kdNum.toFixed(2)}</span>
+                    <span class="kpi-bento-sub">${escHtml(t("kpi_kd_sub"))}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="kpi-bento-tile">
+                <div class="kpi-bento-top">
+                  ${renderMiniRingSvg(Math.min(100, (acsNum / 350) * 100), String(Math.round(acsNum)))}
+                </div>
+                <div class="kpi-bento-bottom">
+                  <span class="kpi-bento-label">${escHtml(t("kpi_acs"))}</span>
+                  <div class="kpi-bento-val-row">
+                    <span class="kpi-bento-val">${escHtml(kpis.acs)}</span>
+                    <span class="kpi-bento-sub">${escHtml(t("kpi_acs_sub"))}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="kpi-bento-tile">
+                <div class="kpi-bento-top">
+                  ${renderMiniRingSvg(Math.min(100, (hsNum / 50) * 100), `${Math.round(hsNum)}%`)}
+                </div>
+                <div class="kpi-bento-bottom">
+                  <span class="kpi-bento-label">${escHtml(t("kpi_hs"))}</span>
+                  <div class="kpi-bento-val-row">
+                    <span class="kpi-bento-val">${escHtml(kpis.hs_pct)}<span class="kpi-unit">%</span></span>
+                    <span class="kpi-bento-sub">${escHtml(t("kpi_hs_sub"))}</span>
+                  </div>
+                </div>
+              </div>
             </div>
-            ${renderSegmentedHitMeterHtml(hits.head, hits.body, hits.leg)}
-            <div class="hit-legend">
-              <span><i class="legend-dot" style="background:var(--accent-blue)"></i>${escHtml(t("hit_head"))} ${escHtml(hits.head)}%</span>
-              <span><i class="legend-dot" style="background:rgba(var(--text-primary-rgb),0.56)"></i>${escHtml(t("hit_body"))} ${escHtml(hits.body)}%</span>
-              <span><i class="legend-dot" style="background:rgba(var(--text-primary-rgb),0.22)"></i>${escHtml(t("hit_leg"))} ${escHtml(hits.leg)}%</span>
+
+            <div class="peak-act-row">
+              <div class="mini-stat-box">
+                <img src="${escHtml(mediaImgUrl(r.peak_tier?.small_icon || r.peak_tier?.large_icon) || FALLBACK_ICON_DATA)}" alt="" onerror="this.src='${FALLBACK_ICON_DATA}'" />
+                <div style="min-width:0;">
+                  <div class="sub-muted">${escHtml(t("peak_rank"))}</div>
+                  <div style="font-weight:600; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escHtml(peakRankName)}</div>
+                  ${peakSeason ? `<div class="sub-muted">${escHtml(peakSeason)}</div>` : ""}
+                </div>
+              </div>
+              <div class="mini-stat-box">
+                ${selectedActIcon ? `<img src="${escHtml(selectedActIcon)}" alt="" onerror="this.style.display='none'" />` : ""}
+                <div style="min-width:0;">
+                  <div class="sub-muted">${escHtml(t("record_label", { act: actLabel }))}</div>
+                  <div class="mono-strong" style="font-size:13.5px;">${escHtml(r.act_wins)}${winChar} - ${escHtml(r.act_losses)}${lossChar}</div>
+                  <div class="sub-muted">${escHtml(t("record_sub", { wr: r.act_winrate, games: r.act_games }))}</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="hit-dist-wrap">
+              <div class="hit-dist-head">
+                <span>${escHtml(t("hit_dist_title"))}</span>
+                <span class="sub-muted">${escHtml(t("hit_dist_sub"))}</span>
+              </div>
+              ${renderSegmentedHitMeterHtml(hits.head, hits.body, hits.leg)}
+              <div class="hit-legend">
+                <span><i class="legend-dot" style="background:var(--accent-blue)"></i>${escHtml(t("hit_head"))} ${escHtml(hits.head)}%</span>
+                <span><i class="legend-dot" style="background:rgba(var(--text-primary-rgb),0.56)"></i>${escHtml(t("hit_body"))} ${escHtml(hits.body)}%</span>
+                <span><i class="legend-dot" style="background:rgba(var(--text-primary-rgb),0.22)"></i>${escHtml(t("hit_leg"))} ${escHtml(hits.leg)}%</span>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
       <section class="bento-mid">
-        <div class="asteria-card analytics-card rr-trend-card">
-          <div class="section-header-row">
-            <h3 class="section-title">${escHtml(t("rr_trend_title"))}</h3>
-            <span class="sub-muted">${escHtml(t("rr_trend_sub", { n: (profile.rr_trend || []).length }))}</span>
-          </div>
-          ${renderRrTrendPanel(profile.rr_trend || [], idPrefix)}
-        </div>
-
         <div class="asteria-card analytics-card">
           <div class="section-header-row">
-            <h3 class="section-title">${escHtml(t("top_agents_title"))}</h3>
-            <span class="sub-muted">${escHtml(t("top_agents_sub"))}</span>
+            <div class="section-sub-stack">
+              <h3 class="section-title">${escHtml(t("top_agents_title"))}</h3>
+              <span class="sub-muted">${escHtml(t("top_agents_sub"))}</span>
+            </div>
           </div>
           <div class="agents-table">
             ${
@@ -2968,40 +3210,80 @@
             }
           </div>
         </div>
-      </section>
 
-      <section class="asteria-card analytics-card">
-        <div class="section-header-row">
-          <h3 class="section-title">${escHtml(t("best_maps_title"))}</h3>
-        </div>
-        ${mapsHtml ? `<div class="maps-grid">${mapsHtml}</div>` : `<p class="table-empty-cell">${escHtml(t("no_maps"))}</p>`}
-      </section>
-
-      <section class="asteria-card analytics-card">
-        <div class="section-header-row">
-          <div>
-            <h3 class="section-title">${escHtml(t("match_history_title"))}</h3>
-            <div class="sub-muted" style="margin-top:2px;">${escHtml(t("match_history_sub"))}</div>
+        <div class="asteria-card analytics-card">
+          <div class="section-header-row">
+            <h3 class="section-title">${escHtml(t("best_maps_title"))}</h3>
           </div>
-          <span class="asteria-chip chip-tonal">${escHtml(t("match_summary_badge", { n: kpis.matches_analyzed || 0, mode: modeLabel, act: actLabel }))}</span>
+          ${mapsHtml ? `<div class="maps-grid">${mapsHtml}</div>` : `<p class="table-empty-cell">${escHtml(t("no_maps"))}</p>`}
         </div>
-        ${
-          matchesHtml
-            ? `
-              <div class="matches-grid-head">
-                <span>${escHtml(matchColMap)}</span>
-                <span>${escHtml(matchColRes)}</span>
-                <span>K / D / A</span>
-                <span>ACS / ADR</span>
-                <span>HS%</span>
-                <span>RR</span>
-              </div>
-              <div class="matches-list">${matchesHtml}</div>
-            `
-            : `<p class="table-empty-cell" style="line-height:1.5;">${escHtml(emptyMatchesMsg)}</p>`
-        }
+      </section>
+
+      <section class="bento-tray matches-tray">
+        <div class="bento-tray-head">
+          <div>
+            <h3 class="bento-tray-title">${escHtml(t("match_history_title"))}</h3>
+            <div class="bento-tray-sub">${escHtml(t("match_history_sub"))}</div>
+          </div>
+          <div class="matches-tray-controls">
+            <span class="asteria-chip chip-tonal">${escHtml(t("match_summary_badge", { n: kpis.matches_analyzed || 0, mode: modeLabel, act: actLabel }))}</span>
+            <div class="view-toggle-group" role="group" aria-label="${escHtml(t("match_history_title"))}">
+              <button class="view-toggle-btn ${isGridView ? "active" : ""}" data-matches-view="grid" type="button" title="${escHtml(t("matches_view_grid"))}" aria-label="${escHtml(t("matches_view_grid"))}" aria-pressed="${isGridView ? "true" : "false"}">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="7.5" height="7.5" rx="1.8"></rect>
+                  <rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8"></rect>
+                  <rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8"></rect>
+                  <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.8"></rect>
+                </svg>
+              </button>
+              <button class="view-toggle-btn ${!isGridView ? "active" : ""}" data-matches-view="list" type="button" title="${escHtml(t("matches_view_list"))}" aria-label="${escHtml(t("matches_view_list"))}" aria-pressed="${!isGridView ? "true" : "false"}">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="4" y1="6" x2="20" y2="6"></line>
+                  <line x1="4" y1="12" x2="20" y2="12"></line>
+                  <line x1="4" y1="18" x2="20" y2="18"></line>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="matches-viewport" data-empty-msg="${escHtml(emptyMatchesMsg)}">
+          ${renderMatchesBodyMarkup(profile, curLang, emptyMatchesMsg)}
+        </div>
       </section>
     `;
+  }
+
+  function wireMatchViewToggle(container, profile) {
+    const viewport = container.querySelector(".matches-viewport");
+    if (!viewport) return;
+    const buttons = container.querySelectorAll(".view-toggle-btn[data-matches-view]");
+    if (!buttons.length) return;
+
+    buttons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextMode = btn.dataset.matchesView === "grid" ? "grid" : "list";
+        if (STATE.matchesViewMode === nextMode) return;
+        STATE.matchesViewMode = nextMode;
+        try {
+          window.localStorage?.setItem("asteria_matches_view", nextMode);
+        } catch (_) {}
+
+        buttons.forEach((b) => {
+          const active = b.dataset.matchesView === nextMode;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+
+        const emptyMsg = viewport.dataset.emptyMsg || "";
+        viewport.classList.add("is-switching");
+        setTimeout(() => {
+          if (!viewport.isConnected) return;
+          viewport.innerHTML = renderMatchesBodyMarkup(profile, lang(), emptyMsg);
+          wireMatchOpeners(viewport, profile);
+          viewport.classList.remove("is-switching");
+        }, 110);
+      });
+    });
   }
 
   function wireMatchOpeners(container, profile) {
@@ -3108,6 +3390,7 @@
       </div>
     `;
     wireMatchOpeners(container, STATE.profileData);
+    wireMatchViewToggle(container, STATE.profileData);
     wireProfileFilterControls(container, "stats");
     wireRrChartInteractions(container, STATE.profileData.rr_trend || []);
   }
@@ -3239,6 +3522,7 @@
     `;
 
     wireMatchOpeners(container, STATE.searchResult);
+    wireMatchViewToggle(container, STATE.searchResult);
     wireProfileFilterControls(container, "search");
     wireRrChartInteractions(container, STATE.searchResult?.rr_trend || []);
 
@@ -3680,7 +3964,7 @@
                 <div class="palette-grid">
                   ${paletteChipsHtml}
                   <label class="palette-chip" title="${escHtml(t("settings_custom_color"))}">
-                    <input id="custom-seed-picker" type="color" value="${escHtml(s.seed_color || "#4F6EF7")}" style="width:18px; height:18px; border:none; background:none; padding:0; cursor:pointer;" />
+                    <input id="custom-seed-picker" type="color" value="${escHtml(s.seed_color || "#DF4B50")}" style="width:18px; height:18px; border:none; background:none; padding:0; cursor:pointer;" />
                     <span>${escHtml(t("settings_custom_color"))}</span>
                   </label>
                 </div>
@@ -5262,7 +5546,7 @@
           <div style="display:flex; flex-direction:column; align-items:flex-end; gap:7px;">
             <div class="tabular-nums" style="font-family:var(--font-display); font-size:28px; font-weight:800; color:#fff;">${escHtml(scoreText)}</div>
             <div style="display:flex; align-items:center; gap:8px;">
-              <span class="hero-pill" style="background:${match.result === "W" ? "rgba(52, 211, 153, 0.24)" : "rgba(248, 113, 113, 0.24)"}">${escHtml(resTxt)}</span>
+              <span class="hero-pill ${match.result === "W" ? "is-win" : match.result === "L" ? "is-loss" : ""}">${escHtml(resTxt)}</span>
               ${rrBadge}
             </div>
           </div>

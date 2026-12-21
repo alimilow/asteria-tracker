@@ -11,7 +11,7 @@
     '<path d="M 256 71.4 L 290.1 134.4 L 157.2 379.8 L 77.7 400.7 Z"/>' +
     '<path d="M 305.2 162.3 L 434.3 400.7 L 354.8 379.8 L 271.1 225.3 Z"/>' +
     "</g>" +
-    '<path fill="var(--ov-accent, #5B8CFF)" d="M 256 319.1 L 277.7 358.1 L 316.7 379.8 L 277.7 401.5 L 256 440.5 L 234.3 401.5 L 195.3 379.8 L 234.3 358.1 Z"/>' +
+    '<path fill="var(--ov-accent, #DF4B50)" d="M 256 319.1 L 277.7 358.1 L 316.7 379.8 L 277.7 401.5 L 256 440.5 L 234.3 401.5 L 195.3 379.8 L 234.3 358.1 Z"/>' +
     "</svg>";
 
   const FALLBACK_IMG =
@@ -613,7 +613,17 @@
     lastSignature = sig;
 
     if (snapshot.accent_color && /^#[0-9a-fA-F]{3,6}$/.test(snapshot.accent_color)) {
-      document.documentElement.style.setProperty("--ov-accent", snapshot.accent_color);
+      const resolvedAccent = snapshot.accent_color.toUpperCase() === "#5B8CFF" ? "#DF4B50" : snapshot.accent_color;
+      document.documentElement.style.setProperty("--ov-accent", resolvedAccent);
+      const rawHex = resolvedAccent.replace("#", "");
+      const fullHex = rawHex.length === 3 ? rawHex.split("").map((c) => c + c).join("") : rawHex;
+      const num = parseInt(fullHex, 16);
+      if (!Number.isNaN(num)) {
+        document.documentElement.style.setProperty(
+          "--ov-accent-rgb",
+          `${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}`
+        );
+      }
     }
 
     const lang = snapshot.language === "en" ? "en" : "es";

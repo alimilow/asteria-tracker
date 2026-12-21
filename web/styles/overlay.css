@@ -1,23 +1,24 @@
 /* Asteria Tracker · Vanguard-Safe External In-Game Overlay
- * Zero backdrop-filter, zero <canvas>, zero continuous animations for 0 FPS impact.
- * Liner Desktop surfaces: #0B0B0E / #141418, hairline rgba(255,255,255,0.08), Cobalt #5B8CFF.
+ * Matte Obsidian surfaces (#111113 / #18181A / #1E1E21), hairline rgba(255,255,255,0.065), Coral-Crimson #DF4B50.
+ * Zero blur filters, zero canvas elements, and zero keyframe animations for 0 FPS impact.
  */
 
 :root {
-  --ov-bg: #0B0B0E;
-  --ov-card: #141418;
-  --ov-card-alt: #18181E;
-  --ov-border: rgba(255, 255, 255, 0.08);
-  --ov-border-strong: rgba(255, 255, 255, 0.14);
-  --ov-text: #F4F4F5;
-  --ov-text-sub: #A1A1AA;
-  --ov-text-muted: #7C7C86;
-  --ov-accent: #5B8CFF;
-  --ov-ally: #2DD4BF;
-  --ov-enemy: #F87171;
-  --ov-win: #34D399;
+  --ov-bg: #111113;
+  --ov-card: #18181A;
+  --ov-card-alt: #1E1E21;
+  --ov-border: rgba(255, 255, 255, 0.065);
+  --ov-border-strong: rgba(255, 255, 255, 0.12);
+  --ov-text: #F4F4F6;
+  --ov-text-sub: #C8C8D0;
+  --ov-text-muted: #7E7E85;
+  --ov-accent: #DF4B50;
+  --ov-accent-rgb: 223, 75, 80;
+  --ov-ally: #38C6B4;
+  --ov-enemy: #E55B60;
+  --ov-win: #4EC978;
   --ov-font-sans: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
-  --ov-font-display: 'Outfit', 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+  --ov-font-display: 'Inter', 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
   --ov-font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
 }
 
@@ -58,7 +59,7 @@ body {
   width: 100%;
   background: var(--ov-bg);
   border: 1px solid var(--ov-border);
-  border-radius: 8px;
+  border-radius: 14px;
   overflow: hidden;
   color: var(--ov-text);
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
@@ -70,26 +71,26 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 11px;
+  padding: 9px 12px;
   border-bottom: 1px solid var(--ov-border);
-  background: rgba(16, 16, 20, 0.94);
+  background: #141416;
 }
 
 .ov-shell.mode-board .ov-header {
-  padding: 10px 14px;
+  padding: 11px 14px;
 }
 
 .ov-head-left {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
   flex: 1;
 }
 
 .ov-logo {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
@@ -118,7 +119,7 @@ body {
 .ov-map-title {
   font-family: var(--ov-font-display);
   font-size: 12.5px;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--ov-text);
   letter-spacing: -0.01em;
   white-space: nowrap;
@@ -146,15 +147,14 @@ body {
 }
 
 .ov-preview-tag {
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0;
   color: var(--ov-accent);
-  background: rgba(91, 140, 255, 0.14);
-  border: 1px solid rgba(91, 140, 255, 0.30);
+  background: rgba(var(--ov-accent-rgb), 0.14);
+  border: 1px solid rgba(var(--ov-accent-rgb), 0.30);
   border-radius: 9999px;
-  padding: 1px 6px;
+  padding: 2px 7px;
   flex-shrink: 0;
 }
 
@@ -169,9 +169,9 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 7px;
-  border-radius: 7px;
-  background: var(--ov-card);
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: var(--ov-card-alt);
   border: 1px solid var(--ov-border);
   font-family: var(--ov-font-mono);
   font-size: 12px;
@@ -200,10 +200,10 @@ body {
   font-size: 10.5px;
   font-weight: 600;
   color: var(--ov-text-sub);
-  background: var(--ov-card);
+  background: var(--ov-card-alt);
   border: 1px solid var(--ov-border);
-  border-radius: 7px;
-  padding: 2px 7px;
+  border-radius: 8px;
+  padding: 2px 8px;
   white-space: nowrap;
 }
 
@@ -211,9 +211,9 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 7px;
-  border-radius: 7px;
-  background: var(--ov-card);
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: var(--ov-card-alt);
   border: 1px solid var(--ov-border);
   font-size: 10.5px;
   font-weight: 600;
@@ -230,10 +230,10 @@ body {
 
 /* ==================== COMPACT HUD BODY ==================== */
 .ov-compact-body {
-  padding: 6px 8px 7px;
+  padding: 7px 8px 8px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 
 .ov-subbar {
@@ -241,11 +241,10 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 1px 4px 3px;
-  font-size: 10.5px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  padding: 2px 5px 3px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
   color: var(--ov-text-muted);
 }
 
@@ -260,7 +259,7 @@ body {
 .ov-roster-list {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 /* Compact row */
@@ -270,16 +269,16 @@ body {
   grid-template-columns: 20px minmax(0, 1fr) auto 64px;
   align-items: center;
   gap: 7px;
-  padding: 5px 8px 5px 9px;
-  border-radius: 8px;
+  padding: 6px 9px 6px 10px;
+  border-radius: 10px;
   background: var(--ov-card);
   border: 1px solid var(--ov-border);
   overflow: hidden;
 }
 
 .ov-row.is-self {
-  border-color: rgba(91, 140, 255, 0.36);
-  background: rgba(24, 27, 38, 0.94);
+  border-color: rgba(var(--ov-accent-rgb), 0.36);
+  background: #1C1B1E;
 }
 
 /* Subtle 3px left premade / party bar */
@@ -287,8 +286,8 @@ body {
   content: "";
   position: absolute;
   left: 0;
-  top: 3px;
-  bottom: 3px;
+  top: 4px;
+  bottom: 4px;
   width: 3px;
   border-radius: 0 2px 2px 0;
 }
@@ -297,12 +296,12 @@ body {
 .ov-row.party-bar-1::before { background: #38BDF8; }
 .ov-row.party-bar-2::before { background: #F59E0B; }
 .ov-row.party-bar-3::before { background: #A78BFA; }
-.ov-row.party-bar-4::before { background: #34D399; }
+.ov-row.party-bar-4::before { background: #4EC978; }
 
 .ov-agent-img {
   width: 20px;
   height: 20px;
-  border-radius: 5px;
+  border-radius: 6px;
   object-fit: cover;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid var(--ov-border);
@@ -333,24 +332,23 @@ body {
 }
 
 .ov-you-tag {
-  font-size: 9px;
-  font-weight: 700;
-  text-transform: uppercase;
-  padding: 0 4px;
-  border-radius: 4px;
-  background: rgba(91, 140, 255, 0.18);
-  color: #93B4FF;
-  border: 1px solid rgba(91, 140, 255, 0.32);
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: rgba(var(--ov-accent-rgb), 0.16);
+  color: var(--ov-accent);
+  border: 1px solid rgba(var(--ov-accent-rgb), 0.30);
   flex-shrink: 0;
 }
 
 .ov-party-dot {
   font-size: 9px;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--ov-text-sub);
-  background: rgba(255, 255, 255, 0.06);
-  border-radius: 4px;
-  padding: 0 4px;
+  background: var(--ov-card-alt);
+  border-radius: 5px;
+  padding: 0 5px;
   flex-shrink: 0;
 }
 
@@ -431,7 +429,7 @@ body {
 .ov-team-panel {
   background: var(--ov-card);
   border: 1px solid var(--ov-border);
-  border-radius: 10px;
+  border-radius: 12px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -442,9 +440,9 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 10px;
+  padding: 8px 11px;
   border-bottom: 1px solid var(--ov-border);
-  background: rgba(15, 15, 19, 0.92);
+  background: #141416;
 }
 
 .ov-team-head-left {
@@ -467,18 +465,18 @@ body {
 .ov-team-title {
   font-family: var(--ov-font-display);
   font-size: 12.5px;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--ov-text);
 }
 
 .ov-side-pill {
   font-size: 10px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ov-text-sub);
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--ov-card-alt);
   border: 1px solid var(--ov-border);
   border-radius: 9999px;
-  padding: 1px 6px;
+  padding: 1px 7px;
 }
 
 .ov-team-avg {
@@ -516,7 +514,7 @@ body {
 }
 
 .ov-board-rows .ov-row.is-self {
-  background: rgba(91, 140, 255, 0.10);
+  background: rgba(var(--ov-accent-rgb), 0.10);
 }
 
 .ov-board-rows .ov-agent-img {
@@ -548,7 +546,7 @@ body {
 .ov-empty-title {
   font-family: var(--ov-font-display);
   font-size: 12.5px;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--ov-text);
 }
 
@@ -578,15 +576,15 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 11px 6px;
+  padding: 6px 12px;
   border-top: 1px solid var(--ov-border);
-  background: rgba(11, 11, 14, 0.92);
+  background: #141416;
   font-size: 11px;
   color: var(--ov-text-muted);
 }
 
 .ov-shell.mode-board .ov-footer {
-  padding: 6px 14px;
+  padding: 7px 14px;
 }
 
 .ov-hotkey-kbd {
@@ -594,14 +592,13 @@ body {
   font-size: 10px;
   font-weight: 600;
   color: var(--ov-text-sub);
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--ov-card-alt);
   border: 1px solid var(--ov-border);
-  border-radius: 4px;
+  border-radius: 5px;
   padding: 0 5px;
 }
 
 /* ==================== INTERACTIVE CORNER & EDGE RESIZE HANDLES ==================== */
-/* Strictly inactive (pointer-events: none) during gameplay; unlocked only outside Valorant focus. */
 .ov-resize-handles {
   position: fixed;
   inset: 0;
@@ -690,7 +687,6 @@ body.is-interactive .ov-resize-handles {
   cursor: nwse-resize;
 }
 
-/* Subtle Liner-style resize grip on the inner bottom corner while interactive */
 body.is-interactive:not(.pos-top-right) .ov-resize-corner.corner-se::after {
   content: "";
   position: absolute;
@@ -718,5 +714,5 @@ body.is-interactive.pos-top-right .ov-resize-corner.corner-sw::after {
 }
 
 body.is-resizing .ov-shell {
-  border-color: rgba(91, 140, 255, 0.55);
+  border-color: rgba(var(--ov-accent-rgb), 0.55);
 }

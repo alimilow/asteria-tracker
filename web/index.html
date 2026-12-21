@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
   <title>Asteria Tracker · Valorant Companion</title>
   <link rel="icon" type="image/svg+xml" href="/assets/asteria-logo.svg" />
   <link rel="alternate icon" type="image/png" sizes="256x256" href="/assets/asteria-icon.png" />
@@ -16,7 +17,7 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- Left Compact Icon Navigation Rail (64px) -->
+    <!-- Left Floating Icon Navigation Rail -->
     <aside class="nav-rail" aria-label="Navegación principal">
       <button class="rail-brand-btn" id="btn-rail-brand" type="button" title="Asteria Tracker" aria-label="Asteria Tracker">
         <svg viewBox="56 56 400 400" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -28,32 +29,51 @@
         </svg>
       </button>
 
+      <span class="rail-divider" aria-hidden="true"></span>
+
       <nav class="nav-items" id="main-nav">
         <button class="nav-item active" data-view="live" data-i18n-title="nav_live" type="button" title="En Vivo" aria-label="En Vivo">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg class="nav-icon-outline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+          </svg>
+          <svg class="nav-icon-solid" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="2.5" y="3.5" width="19" height="17" rx="5" fill="currentColor"></rect>
+            <polyline points="20 12 17 12 14.5 18 9.5 6 7 12 4 12" stroke="var(--surface-l5)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></polyline>
           </svg>
         </button>
 
         <button class="nav-item" data-view="stats" data-i18n-title="nav_stats" type="button" title="Mis Stats" aria-label="Mis Stats">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg class="nav-icon-outline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18 20V10"></path>
             <path d="M12 20V4"></path>
             <path d="M6 20v-6"></path>
           </svg>
+          <svg class="nav-icon-solid" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="2.5" y="3.5" width="19" height="17" rx="5" fill="currentColor"></rect>
+            <path d="M8 16v-3.5M12 16V8M16 16v-5.5" stroke="var(--surface-l5)" stroke-width="2.1" stroke-linecap="round"></path>
+          </svg>
         </button>
 
         <button class="nav-item" data-view="search" data-i18n-title="nav_search" type="button" title="Buscador" aria-label="Buscador">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="11" cy="11" r="8"></circle>
-            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          <svg class="nav-icon-outline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7.5"></circle>
+            <line x1="20.5" y1="20.5" x2="16.5" y2="16.5"></line>
+          </svg>
+          <svg class="nav-icon-solid" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="10.8" cy="10.8" r="7.6" fill="currentColor"></circle>
+            <circle cx="10.8" cy="10.8" r="3.4" fill="var(--surface-l5)"></circle>
+            <line x1="16.4" y1="16.4" x2="20.6" y2="20.6" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"></line>
           </svg>
         </button>
 
         <button class="nav-item" data-view="settings" data-i18n-title="nav_settings" type="button" title="Ajustes" aria-label="Ajustes">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg class="nav-icon-outline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3"></circle>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"></path>
+          </svg>
+          <svg class="nav-icon-solid" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path fill="currentColor" d="M10.3 2.3a1.8 1.8 0 0 1 3.4 0l.35 1.24a1.6 1.6 0 0 0 2.28.98l1.15-.6a1.8 1.8 0 0 1 2.4 2.4l-.6 1.15a1.6 1.6 0 0 0 .98 2.28l1.24.35a1.8 1.8 0 0 1 0 3.4l-1.24.35a1.6 1.6 0 0 0-.98 2.28l.6 1.15a1.8 1.8 0 0 1-2.4 2.4l-1.15-.6a1.6 1.6 0 0 0-2.28.98l-.35 1.24a1.8 1.8 0 0 1-3.4 0l-.35-1.24a1.6 1.6 0 0 0-2.28-.98l-1.15.6a1.8 1.8 0 0 1-2.4-2.4l.6-1.15a1.6 1.6 0 0 0-.98-2.28l-1.24-.35a1.8 1.8 0 0 1 0-3.4l1.24-.35a1.6 1.6 0 0 0 .98-2.28l-.6-1.15a1.8 1.8 0 0 1 2.4-2.4l1.15.6a1.6 1.6 0 0 0 2.28-.98L10.3 2.3Z"></path>
+            <circle cx="12" cy="12" r="3.4" fill="var(--surface-l5)"></circle>
           </svg>
         </button>
       </nav>
@@ -61,26 +81,32 @@
       <div class="rail-spacer"></div>
     </aside>
 
-    <!-- Top Frameless Window Titlebar (38px) -->
+    <!-- Bar-less Floating Top Header Islands -->
     <header class="titlebar" id="app-titlebar">
-      <div class="titlebar-nav">
-        <button id="btn-nav-back" class="tb-nav-btn" type="button" disabled title="Atrás" aria-label="Back">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="15 18 9 12 15 6"></polyline>
-          </svg>
-        </button>
-        <button id="btn-nav-forward" class="tb-nav-btn" type="button" disabled title="Adelante" aria-label="Forward">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="9 18 15 12 9 6"></polyline>
-          </svg>
-        </button>
+      <div class="titlebar-pill-left">
+        <div class="titlebar-nav">
+          <button id="btn-nav-back" class="tb-nav-btn" type="button" disabled title="Atrás" aria-label="Back">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 18 9 12 15 6"></polyline>
+            </svg>
+          </button>
+          <button id="btn-nav-forward" class="tb-nav-btn" type="button" disabled title="Adelante" aria-label="Forward">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="9 18 15 12 9 6"></polyline>
+            </svg>
+          </button>
+        </div>
+
+        <span class="titlebar-pill-sep" aria-hidden="true"></span>
+
+        <div class="titlebar-crumb-group pywebview-drag-region">
+          <span class="titlebar-crumb-brand">Asteria Tracker</span>
+          <span class="titlebar-crumb-sep" aria-hidden="true">/</span>
+          <span id="page-title" class="titlebar-crumb-view">Partida en Vivo</span>
+        </div>
       </div>
 
-      <div class="titlebar-drag pywebview-drag-region" id="titlebar-drag-area">
-        <span class="titlebar-crumb-brand">Asteria Tracker</span>
-        <span class="titlebar-crumb-sep" aria-hidden="true">/</span>
-        <span id="page-title" class="titlebar-crumb-view">Partida en Vivo</span>
-      </div>
+      <div class="titlebar-drag pywebview-drag-region" id="titlebar-drag-area"></div>
 
       <div class="win-controls hidden" id="win-controls">
         <button id="btn-win-min" class="win-btn" type="button" title="Minimizar" aria-label="Minimize">

@@ -1,127 +1,155 @@
-/* Asteria Tracker · Carbon Monochrome Design Tokens (Dashboard Only) */
+/* Asteria Tracker · Matte Obsidian Nested-Bento Design Tokens */
 
 :root {
+  color-scheme: dark;
+
   /* Typography */
   --font-display: 'Inter', 'Segoe UI Variable Display', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --font-sans: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consolas, monospace;
 
-  /* Tight, technical radii */
-  --radius-micro: 3px;
-  --radius-badge: 4px;
-  --radius-sm: 6px;
-  --radius-row: 6px;
-  --radius-card: 8px;
-  --radius-hero: 10px;
-  --radius-viewport: 0px;
+  /* Concentric soft-tactile radii */
+  --radius-micro: 4px;
+  --radius-badge: 8px;
+  --radius-sm: 11px;
+  --radius-row: 11px;
+  --radius-well: 14px;
+  --radius-card: 18px;
+  --radius-hero: 20px;
+  --radius-tray: 22px;
+  --radius-viewport: 20px;
   --radius-pill: 9999px;
 
-  /* Motion */
+  /* Motion (damped luxury ease-out) */
   --ease-standard: cubic-bezier(0.16, 1, 0.3, 1);
-  --dur-fast: 130ms;
-  --dur-med: 180ms;
+  --dur-fast: 150ms;
+  --dur-med: 220ms;
 
   /* Layout geometry */
-  --rail-width: 56px;
-  --titlebar-height: 36px;
-  --dock-height: 44px;
-  --shell-gutter: 0px;
+  --rail-width: 68px;
+  --titlebar-height: 48px;
+  --dock-height: 52px;
+  --shell-gutter: 10px;
 
-  /* Carbon Monochrome Dark Mode surfaces */
-  --shell-bg: #08080a;
-  --chrome-bg: #0b0b0e;
-  --viewport-bg: #08080a;
-  --surface-panel: #0b0b0e;
-  --surface-inset: #0b0b0e;
-  --settings-rail-bg: #0b0b0e;
-  --card-bg: #0e0e11;
-  --card-elevated: #141418;
-  --icon-box-bg: #141418;
-  --pill-bg: #141418;
-  --pill-active-bg: #19191f;
+  /* 6-Step Matte Obsidian Elevation Ladder */
+  --surface-l0: #09090a;
+  --surface-l1: #0f0f10;
+  --surface-l2: #141416;
+  --surface-l3: #18181a;
+  --surface-l4: #1e1e21;
+  --surface-l5: #26262a;
+  --card-top-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.026) 0%, rgba(255, 255, 255, 0) 28%);
 
-  /* Hairlines & hovers */
-  --border-hairline: rgba(255, 255, 255, 0.06);
-  --border-subtle: rgba(255, 255, 255, 0.09);
-  --border-strong: rgba(255, 255, 255, 0.16);
-  --hover-row: #141418;
-  --hover-surface: #19191f;
+  /* Surface aliases */
+  --shell-bg: var(--surface-l0);
+  --chrome-bg: var(--surface-l2);
+  --viewport-bg: var(--surface-l1);
+  --surface-panel: var(--surface-l2);
+  --surface-inset: var(--surface-l4);
+  --settings-rail-bg: var(--surface-l2);
+  --card-bg: var(--surface-l3);
+  --card-elevated: var(--surface-l4);
+  --icon-box-bg: var(--surface-l4);
+  --pill-bg: var(--surface-l4);
+  --pill-active-bg: var(--surface-l5);
 
-  /* Text hierarchy */
-  --text-primary: #f4f4f5;
-  --text-primary-rgb: 244, 244, 245;
-  --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
+  /* Specular hairlines & hovers */
+  --border-l1: rgba(255, 255, 255, 0.035);
+  --border-hairline: rgba(255, 255, 255, 0.048);
+  --border-subtle: rgba(255, 255, 255, 0.068);
+  --border-strong: rgba(255, 255, 255, 0.115);
+  --hover-row: rgba(255, 255, 255, 0.028);
+  --hover-surface: #232327;
 
-  /* Restrained primary cobalt accent (synced by theme-engine.js) */
-  --accent-blue: #4f6ef7;
-  --accent-blue-rgb: 79, 110, 247;
+  /* 3-tier neutral text hierarchy */
+  --text-primary: #f4f4f6;
+  --text-primary-rgb: 244, 244, 246;
+  --text-secondary: #c8c8d0;
+  --text-muted: #7e7e85;
+  --text-tertiary: #5e5e65;
+
+  /* Surgical Coral-Crimson accent (synced by theme-engine.js) */
+  --accent-blue: #df4b50;
+  --accent-blue-rgb: 223, 75, 80;
   --accent-on: #ffffff;
 
   /* Restrained semantic & Valorant tactical accents */
-  --ally-teal: #2dd4bf;
-  --ally-teal-rgb: 45, 212, 191;
-  --enemy-coral: #e5534b;
-  --enemy-coral-rgb: 229, 83, 75;
-  --win-green: #34c759;
-  --win-green-rgb: 52, 199, 89;
-  --win-green-soft: rgba(52, 199, 89, 0.11);
-  --warn-amber: #d99038;
-  --warn-amber-rgb: 217, 144, 56;
-  --warn-amber-soft: rgba(217, 144, 56, 0.12);
-  --loss-red: #e5534b;
-  --loss-red-soft: rgba(229, 83, 75, 0.12);
-  --loss-on-soft: #f59b96;
-  --live-dot: #34c759;
+  --ally-teal: #38c6b4;
+  --ally-teal-rgb: 56, 198, 180;
+  --enemy-coral: #e55b60;
+  --enemy-coral-rgb: 229, 91, 96;
+  --win-green: #4ec978;
+  --win-green-rgb: 78, 201, 120;
+  --win-green-soft: rgba(78, 201, 120, 0.14);
+  --warn-amber: #d99b43;
+  --warn-amber-rgb: 217, 155, 67;
+  --warn-amber-soft: rgba(217, 155, 67, 0.14);
+  --loss-red: #e55b60;
+  --loss-red-soft: rgba(229, 91, 96, 0.14);
+  --loss-on-soft: #f5a0a4;
+  --live-dot: #4fd178;
 
-  /* Crisp shadows (floating tooltips & modals only) */
-  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.09);
-  --shadow-tooltip: 0 10px 28px rgba(0, 0, 0, 0.65);
+  /* Floating popover & modal shadows */
+  --shadow-modal: 0 28px 72px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.085);
+  --shadow-tooltip: 0 16px 40px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.075);
 }
 
 html[data-theme="light"] {
-  --shell-bg: #f6f6f8;
-  --chrome-bg: #f1f1f4;
-  --viewport-bg: #f6f6f8;
-  --surface-panel: #f1f1f4;
-  --surface-inset: #f1f1f4;
-  --settings-rail-bg: #f1f1f4;
-  --card-bg: #ffffff;
-  --card-elevated: #ececf0;
-  --icon-box-bg: #ececf0;
-  --pill-bg: #ececf0;
-  --pill-active-bg: #ffffff;
+  color-scheme: light;
 
-  --border-hairline: rgba(9, 9, 11, 0.07);
-  --border-subtle: rgba(9, 9, 11, 0.11);
-  --border-strong: rgba(9, 9, 11, 0.19);
-  --hover-row: rgba(9, 9, 11, 0.03);
-  --hover-surface: #e6e6ec;
+  /* 6-Step Matte Light Bento Elevation Ladder */
+  --surface-l0: #e8e8ed;
+  --surface-l1: #f1f1f5;
+  --surface-l2: #f6f6f9;
+  --surface-l3: #ffffff;
+  --surface-l4: #f2f2f6;
+  --surface-l5: #ffffff;
+  --card-top-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.85) 0%, rgba(255, 255, 255, 0) 30%);
 
-  --text-primary: #111114;
-  --text-primary-rgb: 17, 17, 20;
-  --text-secondary: #52525b;
-  --text-muted: #71717a;
+  --shell-bg: var(--surface-l0);
+  --chrome-bg: var(--surface-l2);
+  --viewport-bg: var(--surface-l1);
+  --surface-panel: var(--surface-l2);
+  --surface-inset: var(--surface-l4);
+  --settings-rail-bg: var(--surface-l2);
+  --card-bg: var(--surface-l3);
+  --card-elevated: var(--surface-l4);
+  --icon-box-bg: var(--surface-l4);
+  --pill-bg: var(--surface-l4);
+  --pill-active-bg: var(--surface-l5);
 
-  --accent-blue: #3b5bf0;
-  --accent-blue-rgb: 59, 91, 240;
+  --border-l1: rgba(15, 15, 20, 0.055);
+  --border-hairline: rgba(15, 15, 20, 0.06);
+  --border-subtle: rgba(15, 15, 20, 0.095);
+  --border-strong: rgba(15, 15, 20, 0.16);
+  --hover-row: rgba(15, 15, 20, 0.028);
+  --hover-surface: #e8e8ef;
+
+  --text-primary: #141417;
+  --text-primary-rgb: 20, 20, 23;
+  --text-secondary: #4a4a55;
+  --text-muted: #767682;
+  --text-tertiary: #9494a0;
+
+  --accent-blue: #d63e44;
+  --accent-blue-rgb: 214, 62, 68;
   --accent-on: #ffffff;
 
   --ally-teal: #0f9d8f;
   --ally-teal-rgb: 15, 157, 143;
-  --enemy-coral: #d03830;
-  --enemy-coral-rgb: 208, 56, 48;
-  --win-green: #1e9e45;
-  --win-green-rgb: 30, 158, 69;
-  --win-green-soft: rgba(30, 158, 69, 0.10);
+  --enemy-coral: #d0383e;
+  --enemy-coral-rgb: 208, 56, 62;
+  --win-green: #1d9a4c;
+  --win-green-rgb: 29, 154, 76;
+  --win-green-soft: rgba(29, 154, 76, 0.11);
   --warn-amber: #b8731e;
   --warn-amber-rgb: 184, 115, 30;
   --warn-amber-soft: rgba(184, 115, 30, 0.11);
-  --loss-red: #d03830;
-  --loss-red-soft: rgba(208, 56, 48, 0.10);
+  --loss-red: #d0383e;
+  --loss-red-soft: rgba(208, 56, 62, 0.10);
   --loss-on-soft: #96221c;
-  --live-dot: #1e9e45;
+  --live-dot: #1d9a4c;
 
-  --shadow-modal: 0 20px 54px rgba(9, 9, 11, 0.18), 0 0 0 1px rgba(9, 9, 11, 0.10);
-  --shadow-tooltip: 0 10px 24px rgba(9, 9, 11, 0.14);
+  --shadow-modal: 0 22px 58px rgba(15, 15, 20, 0.16), 0 0 0 1px rgba(15, 15, 20, 0.10);
+  --shadow-tooltip: 0 12px 30px rgba(15, 15, 20, 0.12), 0 0 0 1px rgba(15, 15, 20, 0.08);
 }
