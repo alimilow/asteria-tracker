@@ -1933,6 +1933,19 @@ html[data-theme="light"] .badge-leader { color: #b45309; }
   flex: 1;
 }
 
+.rr-trend-card .analytics-card-body {
+  padding: 6px 16px 12px;
+  justify-content: center;
+}
+
+.rr-trend-empty-state {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 220px;
+}
+
 .section-header-row {
   display: flex;
   align-items: center;
@@ -2220,11 +2233,15 @@ html[data-theme="light"] .badge-leader { color: #b45309; }
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 0;
-  margin: 0 14px 12px;
+  margin: 0 14px 14px;
   border-radius: var(--radius-well);
   background: var(--surface-l4);
   border: 1px solid var(--border-hairline);
   overflow: hidden;
+}
+
+.rr-gauge-card .peak-act-row {
+  margin: auto 14px 14px;
 }
 
 .mini-stat-box {
@@ -2285,22 +2302,33 @@ html[data-theme="light"] .badge-leader { color: #b45309; }
   border-color: transparent;
 }
 
-.hit-dist-wrap {
+.hit-dist-card {
+  padding: 13px 16px 14px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 16px 14px;
-  border-top: 1px solid var(--border-hairline);
+  gap: 10px;
 }
 
 .hit-dist-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.hit-dist-title-group {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
   gap: 8px;
-  font-size: 12px;
+}
+
+.hit-dist-title {
+  font-size: 13px;
   font-weight: 500;
-  color: var(--text-secondary);
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
 }
 
 .hit-legend {
@@ -2329,6 +2357,10 @@ html[data-theme="light"] .badge-leader { color: #b45309; }
 .rr-chart-wrap {
   position: relative;
   width: 100%;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   padding: 4px 2px 0;
 }
 

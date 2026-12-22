@@ -2405,10 +2405,10 @@
 
   function computeRrChartGeometry(points) {
     const w = 520;
-    const h = 160;
+    const h = 220;
     const padLeft = 36;
     const padRight = 14;
-    const padTop = 14;
+    const padTop = 16;
     const padBottom = 18;
     const vals = points.map((p) => Number(p.rr || 0));
     const rawMin = Math.min(...vals);
@@ -2435,7 +2435,7 @@
 
   function renderRrTrendPanel(points, idPrefix = "main") {
     if (!points || points.length === 0) {
-      return `<p class="table-empty-cell">${escHtml(t("rr_trend_empty"))}</p>`;
+      return `<div class="rr-trend-empty-state"><p class="table-empty-cell">${escHtml(t("rr_trend_empty"))}</p></div>`;
     }
 
     const geom = computeRrChartGeometry(points);
@@ -2799,8 +2799,8 @@
     return `<div class="seg-meter" style="--seg-count:${total};" role="progressbar" aria-valuenow="${Math.round(pct)}" aria-valuemin="0" aria-valuemax="100">${cells}</div>`;
   }
 
-  function renderSegmentedHitMeterHtml(headPct, bodyPct, legPct) {
-    const total = 24;
+  function renderSegmentedHitMeterHtml(headPct, bodyPct, legPct, total = 24) {
+    const count = Math.max(8, Number(total || 24));
     const h = Math.max(0, Number(headPct || 0));
     const b = Math.max(0, Number(bodyPct || 0));
     const l = Math.max(0, Number(legPct || 0));
@@ -2809,17 +2809,17 @@
     let bCount = 0;
     let lCount = 0;
     if (sum > 0) {
-      hCount = h > 0 ? Math.max(1, Math.round((h / sum) * total)) : 0;
-      lCount = l > 0 ? Math.max(1, Math.round((l / sum) * total)) : 0;
-      bCount = Math.max(0, total - hCount - lCount);
-      while (hCount + bCount + lCount > total) {
+      hCount = h > 0 ? Math.max(1, Math.round((h / sum) * count)) : 0;
+      lCount = l > 0 ? Math.max(1, Math.round((l / sum) * count)) : 0;
+      bCount = Math.max(0, count - hCount - lCount);
+      while (hCount + bCount + lCount > count) {
         if (bCount > 0) bCount--;
         else if (lCount > 1) lCount--;
         else hCount--;
       }
     }
     let cells = "";
-    for (let i = 0; i < total; i++) {
+    for (let i = 0; i < count; i++) {
       const cls =
         i < hCount
           ? "is-accent"
@@ -2830,7 +2830,7 @@
               : "";
       cells += `<span class="seg-meter-cell ${cls}"></span>`;
     }
-    return `<div class="seg-meter" style="--seg-count:${total};" aria-hidden="true">${cells}</div>`;
+    return `<div class="seg-meter" style="--seg-count:${count};" aria-hidden="true">${cells}</div>`;
   }
 
   function renderMatchesBodyMarkup(profile, curLang, emptyMatchesMsg) {
@@ -3241,20 +3241,22 @@
                 </div>
               </div>
             </div>
+          </div>
+        </div>
 
-            <div class="hit-dist-wrap">
-              <div class="hit-dist-head">
-                <span>${escHtml(t("hit_dist_title"))}</span>
-                <span class="sub-muted">${escHtml(t("hit_dist_sub"))}</span>
-              </div>
-              ${renderSegmentedHitMeterHtml(hits.head, hits.body, hits.leg)}
-              <div class="hit-legend">
-                <span><i class="legend-dot" style="background:var(--accent-blue)"></i>${escHtml(t("hit_head"))} ${escHtml(hits.head)}%</span>
-                <span><i class="legend-dot" style="background:rgba(var(--text-primary-rgb),0.56)"></i>${escHtml(t("hit_body"))} ${escHtml(hits.body)}%</span>
-                <span><i class="legend-dot" style="background:rgba(var(--text-primary-rgb),0.22)"></i>${escHtml(t("hit_leg"))} ${escHtml(hits.leg)}%</span>
-              </div>
+        <div class="asteria-card hit-dist-card">
+          <div class="hit-dist-head">
+            <div class="hit-dist-title-group">
+              <span class="hit-dist-title">${escHtml(t("hit_dist_title"))}</span>
+              <span class="sub-muted">${escHtml(t("hit_dist_sub"))}</span>
+            </div>
+            <div class="hit-legend">
+              <span><i class="legend-dot" style="background:var(--accent-blue)"></i>${escHtml(t("hit_head"))} ${escHtml(hits.head)}%</span>
+              <span><i class="legend-dot" style="background:rgba(var(--text-primary-rgb),0.56)"></i>${escHtml(t("hit_body"))} ${escHtml(hits.body)}%</span>
+              <span><i class="legend-dot" style="background:rgba(var(--text-primary-rgb),0.22)"></i>${escHtml(t("hit_leg"))} ${escHtml(hits.leg)}%</span>
             </div>
           </div>
+          ${renderSegmentedHitMeterHtml(hits.head, hits.body, hits.leg, 40)}
         </div>
       </section>
 
