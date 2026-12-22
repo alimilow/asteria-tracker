@@ -3877,6 +3877,45 @@ class TestBackgroundModeAndTray(unittest.TestCase):
                 self.assertLessEqual(sprite[off + 1], a)
                 self.assertLessEqual(sprite[off + 2], a)
 
+    def test_win32_tray_adapter_isolated_dll_and_live_startup(self) -> None:
+        if sys.platform != "win32":
+            self.skipTest("Windows-only Win32 tray host test")
+
+        from asteria.background_manager import BackgroundManager, Win32TrayAdapter, _WNDCLASSEXW as _TrayWNDCLASSEXW
+        from asteria.tray_menu import _WNDCLASSEXW as _MenuWNDCLASSEXW
+
+        host_cls = f"AsteriaTrackerTrayTest.{os.getpid()}.{time.time_ns()}"
+        menu_cls = f"AsteriaTrackerMenuTest.{os.getpid()}.{time.time_ns()}"
+        adapter = Win32TrayAdapter(window_class=host_cls, window_title=host_cls)
+        self.assertIsNotNone(adapter._custom_menu)
+        assert adapter._custom_menu is not None
+        adapter._custom_menu._window_class = menu_cls
+
+        self.assertIsNot(adapter._custom_menu._user32, adapter._user32)
+        self.assertEqual(adapter._user32.RegisterClassExW.argtypes, [ctypes.POINTER(_TrayWNDCLASSEXW)])
+        self.assertEqual(adapter._custom_menu._user32.RegisterClassExW.argtypes, [ctypes.POINTER(_MenuWNDCLASSEXW)])
+
+        reg = _FakeStartupRegistry()
+        mgr = BackgroundManager(
+            run_in_background=True,
+            tray_adapter=adapter,
+            startup_registry=reg,
+        )
+        try:
+            started = mgr.start(wait_timeout=3.0)
+            self.assertTrue(started)
+            self.assertTrue(mgr.is_tray_active())
+            self.assertTrue(adapter._custom_menu._ensure_class_registered())
+            self.assertEqual(adapter._user32.RegisterClassExW.argtypes, [ctypes.POINTER(_TrayWNDCLASSEXW)])
+        finally:
+            try:
+                if adapter._custom_menu._class_registered and adapter._custom_menu._user32:
+                    adapter._custom_menu._user32.UnregisterClassW(menu_cls, ctypes.c_void_p(adapter._custom_menu._hinstance))
+            except Exception:
+                pass
+            mgr.shutdown(timeout=3.0)
+        self.assertFalse(mgr.is_tray_active())
+
 
 class TestStabilityAndOfflineResilience(unittest.TestCase):
     def test_windows_discord_pipe_discovery_and_multi_pipe_handshake(self) -> None:
@@ -4679,6 +4718,96 @@ class TestPartyDetectionImprovements(unittest.TestCase):
                 rc2.get_own_profile({"region": "auto"})
 
             self.assertIn(("friend_p", "self_p"), rc2._known_premades)
+
+    def test_asteria_presence_connect_reuses_loop_fast_busy_pipe_and_read_output(self) -> None:
+        import asyncio
+        import struct
+        from asteria.discord_rpc import (
+            PipeClosed,
+            RPC_PIPE_OPEN_TIMEOUT_SECONDS,
+            ServerError,
+            _AsteriaPresence,
+        )
+
+        if _AsteriaPresence is None:
+            self.skipTest("pypresence is not installed")
+
+        class _FakeWriter:
+            def __init__(self) -> None:
+                self.writes: list[bytes] = []
+                self.closed = False
+
+            def write(self, data: bytes) -> None:
+                self.writes.append(data)
+
+            def close(self) -> None:
+                self.closed = True
+
+        class _ChunkedReader:
+            def __init__(self, chunks: list[bytes]) -> None:
+                self._buf = bytearray()
+                for c in chunks:
+                    self._buf.extend(c)
+                self._chunks = list(chunks)
+
+            async def readexactly(self, n: int) -> bytes:
+                if len(self._buf) < n:
+                    raise asyncio.IncompleteReadError(bytes(self._buf), n)
+                out = bytes(self._buf[:n])
+                del self._buf[:n]
+                return out
+
+        pres = _AsteriaPresence("1234567890", connection_timeout=5, response_timeout=1)
+        init_loop = pres.loop
+        try:
+            ready_body = json.dumps({"cmd": "DISPATCH", "evt": "READY", "data": {}}).encode("utf-8")
+            ready_frame = struct.pack("<ii", 1, len(ready_body)) + ready_body
+            attempted: list[str] = []
+
+            async def fake_connect_rw(ipc_path: str) -> None:
+                attempted.append(ipc_path)
+                if ipc_path.endswith("-0"):
+                    await asyncio.sleep(5.0)
+                    return
+                pres.sock_writer = _FakeWriter()
+                pres.sock_reader = _ChunkedReader([ready_frame[:4], ready_frame[4:]])
+
+            t0 = time.monotonic()
+            with patch("asteria.discord_rpc.sys.platform", "win32"), patch.object(
+                pres, "create_reader_writer", side_effect=fake_connect_rw
+            ):
+                pres.connect()
+            elapsed = time.monotonic() - t0
+
+            self.assertIs(pres.loop, init_loop)
+            self.assertEqual(
+                attempted,
+                [r"\\.\pipe\discord-ipc-0", r"\\.\pipe\discord-ipc-1"],
+            )
+            self.assertEqual(pres._connected_ipc_path, r"\\.\pipe\discord-ipc-1")
+            self.assertLess(elapsed, RPC_PIPE_OPEN_TIMEOUT_SECONDS + 1.25)
+
+            # Frame split across header/body reads succeeds via readexactly
+            ok_body = json.dumps({"cmd": "SET_ACTIVITY", "evt": None, "data": {"name": "Asteria Tracker"}}).encode("utf-8")
+            ok_hdr = struct.pack("<II", 1, len(ok_body))
+            pres.sock_reader = _ChunkedReader([ok_hdr, ok_body])
+            out = pres.loop.run_until_complete(pres.read_output())
+            self.assertEqual(out["cmd"], "SET_ACTIVITY")
+
+            # Opcode-2 CLOSE frame without 'evt' raises PipeClosed cleanly instead of KeyError
+            close_body = json.dumps({"code": 4000, "message": "close"}).encode("utf-8")
+            pres.sock_reader = _ChunkedReader([struct.pack("<II", 2, len(close_body)) + close_body])
+            with self.assertRaises(PipeClosed):
+                pres.loop.run_until_complete(pres.read_output())
+
+            # evt == 'ERROR' frame raises ServerError
+            err_body = json.dumps({"evt": "ERROR", "data": {"code": 5000, "message": "bad payload"}}).encode("utf-8")
+            pres.sock_reader = _ChunkedReader([struct.pack("<II", 1, len(err_body)) + err_body])
+            with self.assertRaises(ServerError):
+                pres.loop.run_until_complete(pres.read_output())
+        finally:
+            if pres.loop is not None and not pres.loop.is_closed():
+                pres.loop.close()
 
 
 if __name__ == "__main__":

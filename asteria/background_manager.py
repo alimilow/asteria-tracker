@@ -430,7 +430,7 @@ class Win32TrayAdapter:
         self._custom_menu: Win32CustomTrayMenu | None = None
         if self.available:
             self._init_bindings()
-            self._custom_menu = Win32CustomTrayMenu(user32=self._user32, hinstance=self._hinstance)
+            self._custom_menu = Win32CustomTrayMenu(hinstance=self._hinstance)
 
     def set_menu_context(self, context: dict[str, Any] | None) -> None:
         self._menu_context = dict(context or {})
@@ -625,7 +625,10 @@ class Win32TrayAdapter:
         hmenu = 0
         try:
             if self._custom_menu is not None:
-                custom_selected = self._custom_menu.show(self._hwnd, items, self._menu_context)
+                try:
+                    custom_selected = self._custom_menu.show(self._hwnd, items, self._menu_context)
+                except Exception:
+                    custom_selected = None
                 if custom_selected is not None:
                     self._user32.PostMessageW(wintypes.HWND(self._hwnd), WM_NULL, 0, 0)
                     return int(custom_selected)
@@ -717,6 +720,10 @@ class Win32TrayAdapter:
                             pass
                         on_left_click()
                     elif evt in (WM_RBUTTONUP, WM_CONTEXTMENU):
+                        try:
+                            self._user32.SetForegroundWindow(wintypes.HWND(hwnd))
+                        except Exception:
+                            pass
                         on_right_click()
                     return 0
                 if msg == WM_APP_SHOW_MAIN:

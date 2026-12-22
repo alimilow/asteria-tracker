@@ -28,6 +28,7 @@ try:
         PipeClosed,
         PyPresenceException,
         ResponseTimeout,
+        ServerError,
     )
 except ImportError:  # pragma: no cover - fallback when pypresence is not installed
     _PyPresence = None  # type: ignore[assignment]
@@ -56,6 +57,9 @@ except ImportError:  # pragma: no cover - fallback when pypresence is not instal
     class ResponseTimeout(PyPresenceException):  # type: ignore[no-redef]
         pass
 
+    class ServerError(PyPresenceException):  # type: ignore[no-redef]
+        pass
+
 
 DISCORD_CLIENT_ID = "1577875289344708839"
 DISCORD_LOGO_ASSET = "asteria_logo"
@@ -68,6 +72,7 @@ RPC_FAST_RECONNECT_SECONDS = 3.0
 RPC_BACKGROUND_POLL_INTERVAL_SECONDS = 12.0
 RPC_VALORANT_POLL_INTERVAL_SECONDS = 5.0
 RPC_OFFLINE_GRACE_POLLS = 3
+RPC_PIPE_OPEN_TIMEOUT_SECONDS = 0.75
 
 
 def discover_windows_discord_pipes(pipe: int | None = None) -> list[str]:
@@ -102,15 +107,65 @@ if _PyPresence is not None:
             self.sock_writer = None
             self.sock_reader = None
 
+        def connect(self) -> None:
+            loop = getattr(self, "loop", None)
+            if loop is None or loop.is_closed():
+                loop = asyncio.ProactorEventLoop() if sys.platform == "win32" else asyncio.new_event_loop()
+            self.update_event_loop(loop)
+            self.loop.run_until_complete(self.handshake())
+
+        async def read_output(self) -> dict[str, Any]:
+            if self.sock_reader is None:
+                raise PipeClosed
+            try:
+                preamble = await asyncio.wait_for(
+                    self.sock_reader.readexactly(8),
+                    self.response_timeout,
+                )
+                opcode, length = struct.unpack("<II", preamble)
+                if length <= 0 or length > 1_048_576:
+                    raise PipeClosed
+                data = await asyncio.wait_for(
+                    self.sock_reader.readexactly(length),
+                    self.response_timeout,
+                )
+                payload = json.loads(data.decode("utf-8"))
+            except asyncio.TimeoutError:
+                raise ResponseTimeout
+            except (
+                asyncio.IncompleteReadError,
+                BrokenPipeError,
+                ConnectionError,
+                OSError,
+                struct.error,
+                ValueError,
+            ):
+                raise PipeClosed
+            if not isinstance(payload, dict) or opcode == 2:
+                raise PipeClosed
+            if payload.get("evt") == "ERROR":
+                err_data = payload.get("data")
+                msg = err_data.get("message", "Discord RPC error") if isinstance(err_data, dict) else "Discord RPC error"
+                raise ServerError(msg)
+            return payload
+
         async def handshake(self) -> None:
             if sys.platform != "win32":
                 await super().handshake()
                 return
 
+            pipe_open_timeout = (
+                min(float(self.connection_timeout or 5.0), RPC_PIPE_OPEN_TIMEOUT_SECONDS)
+                if self.pipe is None
+                else float(self.connection_timeout or 5.0)
+            )
             last_err: Exception | None = None
             for ipc_path in discover_windows_discord_pipes(self.pipe):
                 try:
-                    await self.create_reader_writer(ipc_path)
+                    await asyncio.wait_for(
+                        self.create_reader_writer(ipc_path),
+                        pipe_open_timeout,
+                    )
                 except (
                     InvalidPipe,
                     ConnectionTimeout,

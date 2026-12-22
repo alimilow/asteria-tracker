@@ -606,7 +606,13 @@ def rasterize_menu_icon_bgra(kind: str, size: int, color_rgb: tuple[int, int, in
 class Win32CustomTrayMenu:
     """Native GDI double-buffered popup menu styled after Matte Obsidian Asteria UI."""
 
-    def __init__(self, *, user32: Any = None, hinstance: int = 0) -> None:
+    def __init__(
+        self,
+        *,
+        user32: Any = None,
+        hinstance: int = 0,
+        window_class: str = TRAY_MENU_CLASS,
+    ) -> None:
         self.available = sys.platform == "win32"
         self._user32 = user32
         self._gdi32: Any = None
@@ -614,6 +620,7 @@ class Win32CustomTrayMenu:
         self._dwmapi: Any = None
         self._shcore: Any = None
         self._hinstance = int(hinstance or 0)
+        self._window_class = str(window_class or TRAY_MENU_CLASS)
         self._class_registered = False
         self._wndproc_ref: Any = None
         if self.available:
@@ -772,7 +779,7 @@ class Win32CustomTrayMenu:
         wc.lpfnWndProc = self._wndproc_ref
         wc.hInstance = wintypes.HINSTANCE(self._hinstance)
         wc.hCursor = self._user32.LoadCursorW(None, ctypes.c_void_p(IDC_ARROW))
-        wc.lpszClassName = TRAY_MENU_CLASS
+        wc.lpszClassName = self._window_class
         atom = self._user32.RegisterClassExW(ctypes.byref(wc))
         if not atom:
             err = ctypes.get_last_error()
@@ -1207,12 +1214,17 @@ class Win32CustomTrayMenu:
                 pass
             return int(self._user32.DefWindowProcW(hwnd, msg, wparam, lparam))
 
+        if owner_hwnd:
+            try:
+                self._user32.SetForegroundWindow(wintypes.HWND(owner_hwnd))
+            except Exception:
+                pass
         prev_handler = getattr(self, "_active_wndproc", None)
         self._active_wndproc = _wnd_proc
         hwnd = int(
             self._user32.CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-                TRAY_MENU_CLASS,
+                self._window_class,
                 "",
                 WS_POPUP | WS_CLIPCHILDREN,
                 x,
